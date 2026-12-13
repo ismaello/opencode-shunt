@@ -1,0 +1,18 @@
+{
+  "name": "opencode-shunt-development",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.5.1",
+    "typescript": "7.0.2",
+    "@types/node": "26.6.12"
+  },
+  "overrides": {
+    "glob": "14.0.9",
+    "minimatch": "11.0.13",
+    "tar": "8.1.8"
+  }
+}

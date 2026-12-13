@@ -1,7 +1,7 @@
-import { tool } from "@opencode-ai/plugin"
+import { tool } from "../lib/tool.ts"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { OUTPUT_DIR } from "../lib/output-shunt"
+import { OUTPUT_DIR } from "../lib/output-shunt.ts"
 
 const MAX_LIMIT = 500
 
@@ -27,7 +27,8 @@ async function listAvailable() {
  * the complete text, as a pointer to its artifact (.json). The pointer avoids
  * keeping two copies of a quarter-megabyte of logs.
  */
-async function loadArtifact(id: string): Promise<string | { error: string }> {
+async function loadArtifact(id: string, context: import("../lib/tool.ts").OperationContext): Promise<string | { error: string }> {
+  await context.assertPermission("read", [path.join(OUTPUT_DIR, `${id}.txt`), path.join(OUTPUT_DIR, `${id}.json`)])
   try {
     return await fs.readFile(path.join(OUTPUT_DIR, `${id}.txt`), "utf8")
   } catch {
@@ -40,6 +41,7 @@ async function loadArtifact(id: string): Promise<string | { error: string }> {
     return { error: "missing" }
   }
   if (!pointer.path) return { error: "missing" }
+  await context.assertPermission("read", [pointer.path])
   try {
     return await fs.readFile(pointer.path, "utf8")
   } catch {
@@ -62,12 +64,12 @@ Always narrow down using the summary first. Reading the whole artifact defeats t
       .number()
       .describe(`How many lines to return. Required, maximum ${MAX_LIMIT}.`),
   },
-  async execute(args) {
+  async execute(args, context) {
     if (!SAFE_ID.test(args.id)) {
       return `read_output error: "${args.id}" is not a valid output id.`
     }
 
-    const loaded = await loadArtifact(args.id)
+    const loaded = await loadArtifact(args.id, context)
     if (typeof loaded !== "string") {
       if (loaded.error !== "missing") return `read_output error: ${loaded.error}`
       const available = await listAvailable()

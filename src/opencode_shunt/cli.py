@@ -14,23 +14,16 @@ import sys
 
 from . import paths
 
-EPILOG = """\
-typical first run:
-
-  shunt init                 put the runtime into ./.opencode
-  shunt config               decide who orchestrates, reads and writes
-  shunt doctor               confirm it actually works
-
-afterwards:
-
-  shunt costs                write a readable bill for this repository, as Markdown
-  shunt stats                what each delegation saved, per operation
-  shunt report               what it saved across real sessions, from opencode's own books
-  shunt replay               try a threshold change against your own history, for free
-  shunt doctor               run this whenever something feels wrong
-
-Every way this system breaks, it breaks quietly and in the expensive direction,
-so 'doctor' is not a formality. A broken install looks exactly like an unused one.
+EPILOG = """First use: shunt setup (manual/assisted selects models, not the work sequence).
+Choose how to work:
+  OpenCode + shunt agent             economical chat; other roles are conditional
+  shunt run --task "..." --auto      implementation + tests + review
+  shunt run --task "..." --plan --auto  planning + implementation + tests + review
+Both run forms require a configured test command and start NEW model work.
+Read the project-specific explanation: shunt modes (no model calls).
+Inspect assignments: shunt roles | Check installation: shunt doctor
+Mechanical work: shunt exact --action diff
+Historical stats/costs do not include all OpenCode 2 usage.
 """
 
 
@@ -57,11 +50,56 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--force", action="store_true", help="replace files edited here, keeping .bak copies")
     update.add_argument("--check", action="store_true", help="report what would change, write nothing")
 
-    config = add("config", "Choose who orchestrates, who reads and who writes.")
-    config.add_argument("--yes", action="store_true", help="accept the measured defaults, ask nothing")
+    config = add("config", "Advanced role/policy settings; use setup for the three-role wizard.")
+    config.add_argument("--yes", action="store_true", help="do not prompt; requires explicit or existing assignments")
     config.add_argument("--dry-run", action="store_true", help="print the configuration, write nothing")
 
-    add("doctor", "Check the install, the credentials and the role assignment.")
+    for name in ("orchestrator", "light", "writer", "planner", "reviewer", "executor", "repairer"):
+        config.add_argument(f"--{name}", help="OpenCode model reference: provider/model#variant")
+    config.add_argument("--strategy", choices=("direct", "delegated"), help="direct uses an economical executor; delegated uses a coordinator")
+    config.add_argument("--verify-command", help="fixed verification command (argv, no shell); empty disables it")
+    config.add_argument("--mode", choices=("off", "observe", "enforce"))
+    config.add_argument("--local-provider", action="append", dest="local_providers")
+    config.add_argument("--allow-provider", action="append", dest="allowed_providers")
+    config.add_argument("--context-tokens", type=int)
+    config.add_argument("--max-call-seconds", type=int)
+    config.add_argument("--max-tool-seconds", type=int)
+    config.add_argument("--max-worker-calls", type=int)
+
+    setup = add("setup", "Install and configure three roles manually or with recommendations; no model calls.")
+    setup.epilog = "Manual/assisted selects WHO works. Setup prepares direct chat, which starts with the executor. For obligatory planning and review use shunt run --plan. Details: shunt modes"
+    method = setup.add_mutually_exclusive_group()
+    method.add_argument("--manual", action="store_const", const="manual", dest="method")
+    method.add_argument("--assisted", action="store_const", const="assisted", dest="method")
+    setup.add_argument("--strong", help="planner and expert repair model")
+    setup.add_argument("--executor")
+    setup.add_argument("--reviewer")
+    setup.add_argument("--preference", choices=("savings", "balanced", "speed"), default="balanced")
+    setup.add_argument("--verify-command", help="test command as argv, not shell; empty disables")
+    setup.add_argument("--dry-run", action="store_true")
+    setup.add_argument("--yes", action="store_true")
+    setup.add_argument("--skip-deps", action="store_true", help="skip npm installation (offline/managed dependencies)")
+    add("roles", "Show model assignments; see modes for when each role participates.")
+    add("modes", "Explain ways to work, assigned models and test requirements. No model calls or writes.")
+    models = add("models", "Detect available text/tool models without making inference calls.")
+    models.add_argument("--json", action="store_true", dest="json_output")
+    task = add("run", "Execute with bounded implementation, checks, review and expert repair. Makes model calls.")
+    task.add_argument("--task", required=True, help="concrete implementation or repair objective")
+    task.add_argument("--plan", action="store_true", help="start with the strong planner; otherwise implementation starts directly")
+    task.epilog = "run starts NEW work; it does not inspect an earlier chat or its cost. Tests must be configured; review follows passing tests. See: shunt modes"
+    task.add_argument("--auto", action="store_true", help="enable OpenCode auto-approvable operations; explicit denies still apply")
+    task.add_argument("--timeout", type=int, default=600, help="total deadline in seconds")
+    task.add_argument("--phase-timeout", type=int, default=120)
+    task.add_argument("--protect", action="append", default=[], help="additional file/directory to preserve; existing tests/config are protected automatically")
+
+    exact = add("exact", "Run diff/search/count/list directly, with no model or API usage.")
+    exact.add_argument("--action", choices=("diff", "search", "count", "list"), required=True)
+    exact.add_argument("--path", action="append", dest="exact_paths")
+    exact.add_argument("--pattern")
+    exact.add_argument("--staged", action="store_true")
+
+    doctor = add("doctor", "Check installation and configuration; inference authentication is not verified.")
+    doctor.add_argument("--models", action="store_true", help="also validate roles against the live project catalog (no inference)")
 
     stats = add("stats", "Per-operation savings, from the shunt's own telemetry.")
     stats.add_argument("--since", help="ISO date, e.g. 2026-09-01")
@@ -84,6 +122,10 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--all-repos", action="store_true", help="every repository, not just this one")
 
     bench = add("bench", "A/B the shunt on real questions. Slow and it costs money.")
+    bench.add_argument("--question", help="read-only task to compare")
+    bench.add_argument("--name", default="unnamed")
+    bench.add_argument("--model", help="parent model for both arms")
+    bench.add_argument("--timeout", type=int, default=300)
     bench.add_argument("--repeat", type=int, default=1, help="runs per arm; medians are reported")
     bench.add_argument("--report", action="store_true", help="show previous results without running")
 
@@ -113,15 +155,50 @@ def main(argv: list[str] | None = None) -> int:
                 print("\nNo configuration yet. Run: shunt config")
         return code
 
+    if args.command == "setup":
+        from .setup import run
+        return run(repo, method=args.method, strong=args.strong, executor=args.executor,
+            reviewer=args.reviewer, preference=args.preference, verify_command=args.verify_command,
+            dry_run=args.dry_run, assume_yes=args.yes, skip_deps=args.skip_deps)
+    if args.command == "roles":
+        from .setup import show
+        return show(repo)
+    if args.command == "modes":
+        from .modes import run
+        return run(repo)
+    if args.command == "models":
+        from .catalog import run
+        return run(repo, json_output=args.json_output)
+    if args.command == "run":
+        from .workflow import run
+        return run(repo, task=args.task, plan=args.plan, auto=args.auto, timeout=args.timeout,
+                   phase_timeout=args.phase_timeout, protect=args.protect)
     if args.command == "config":
-        from .configure import run
+        if sys.stdin.isatty() and not any(getattr(args, k) for k in ("orchestrator", "light", "writer", "planner", "reviewer", "executor", "repairer", "strategy", "verify_command", "mode", "allowed_providers", "local_providers", "context_tokens", "max_call_seconds", "max_tool_seconds", "max_worker_calls", "yes", "dry_run")):
+            from .setup import run as setup_run
+            return setup_run(repo)
+        from .native_config import run
+        keys = ("orchestrator", "light", "writer", "planner", "reviewer", "executor", "repairer", "strategy", "verify_command", "mode", "local_providers", "allowed_providers", "context_tokens", "max_call_seconds", "max_tool_seconds", "max_worker_calls")
+        return run(repo, assume_yes=args.yes, dry_run=args.dry_run, **{key: getattr(args, key) for key in keys})
 
-        return run(repo, assume_yes=args.yes, dry_run=args.dry_run)
+    if args.command == "exact":
+        import json
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            print("Node 22.18+ is required for exact operations.", file=sys.stderr)
+            return 1
+        payload = {"action": args.action, "paths": args.exact_paths, "pattern": args.pattern, "staged": args.staged}
+        return subprocess.run([node, "--experimental-strip-types", "--no-warnings", str(paths.runtime() / "exact-cli.ts"), str(repo), json.dumps(payload)]).returncode
 
     if args.command == "doctor":
         from .doctor import run
 
-        return run(repo)
+        return run(repo, check_models=args.models)
+
+    if args.command in ("stats", "report", "costs", "replay"):
+        print("Historical accounting: these reports do not include all OpenCode 2 child/native-worker usage; do not treat them as total savings.", file=sys.stderr)
 
     if args.command == "stats":
         from .stats import main as stats_main
@@ -174,7 +251,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "bench":
         from .bench import main as bench_main
 
-        forwarded = [str(repo)]
+        forwarded = ["--repo", str(repo), "--name", args.name, "--timeout", str(args.timeout)]
+        if args.question:
+            forwarded.append(args.question)
+        if args.model:
+            forwarded += ["--model", args.model]
         if args.repeat != 1:
             forwarded += ["--repeat", str(args.repeat)]
         if args.report:

@@ -1,7 +1,13 @@
 {
   "name": "opencode-shunt-local",
   "private": true,
+  "type": "module",
   "dependencies": {
-    "@opencode-ai/plugin": "1.18.29"
+    "@opencode/plugin": "2.5.1"
+  },
+  "overrides": {
+    "glob": "14.0.9",
+    "minimatch": "11.0.13",
+    "tar": "8.1.8"
   }
 }

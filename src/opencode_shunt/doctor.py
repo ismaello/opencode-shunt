@@ -82,7 +82,9 @@ def _load_json(path: pathlib.Path) -> tuple[dict | None, str | None]:
     if not path.is_file():
         return None, None
     try:
-        return json.loads(path.read_text()), None
+        value = json.loads(path.read_text())
+        if not isinstance(value, dict): return None, "must contain a JSON object"
+        return value, None
     except json.JSONDecodeError as error:
         return None, f"line {error.lineno}: {error.msg}"
 
@@ -96,10 +98,14 @@ def check_opencode(report: Report) -> None:
         )
         return
     try:
-        version = subprocess.run(
-            [binary, "--version"], capture_output=True, text=True, timeout=30
-        ).stdout.strip()
-        report.ok(f"opencode {version or 'installed'}", binary)
+        result = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30)
+        version = result.stdout.strip()
+        matched = __import__("re").search(r"\bv?(\d+)\.(\d+)\.(\d+)", version)
+        parts = tuple(map(int, matched.groups())) if matched else (0, 0, 0)
+        if result.returncode or parts < (2, 5, 1) or parts >= (3, 0, 0):
+            report.fail("OpenCode >=2.5.1 and <3 is required", version or result.stderr[-300:])
+        else:
+            report.ok(version, binary)
     except (subprocess.SubprocessError, OSError) as error:
         report.warn("opencode is installed but did not respond", str(error)[:200])
 
@@ -136,7 +142,7 @@ def check_install(repo: pathlib.Path, report: Report) -> dict | None:
 
     missing = [
         name
-        for name in ("plugins/shunt.ts", "tools/bulk-read.ts", "lib/worker.ts", "shunt.json")
+        for name in ("plugins/shunt/index.ts", "operations/bulk-read.ts", "lib/worker.ts", "shunt.json")
         if not (destination / name).is_file()
     ]
     if missing:
@@ -145,14 +151,29 @@ def check_install(repo: pathlib.Path, report: Report) -> dict | None:
             "\n".join(missing) + "\nRun: shunt update --force",
         )
 
-    # OpenCode installs plugin dependencies itself on first load. When that has
-    # not happened the plugin cannot import its SDK and silently does not load.
-    if not (destination / "node_modules" / "@opencode-ai" / "plugin").is_dir():
+    from .registration import entry_plan
+    try:
+        if entry_plan(destination)[2]: report.fail("Shunt plugin is not registered", "Run: shunt update")
+    except (ValueError, OSError) as error:
+        report.fail("OpenCode plugin configuration is invalid", str(error))
+
+    # Check the explicit installed SDK before claiming that the plugin can load.
+    if not (destination / "node_modules" / "@opencode" / "plugin").is_dir():
         report.warn(
             "plugin dependencies are not installed yet",
-            "OpenCode fetches these the first time it loads the plugin. If they are still\n"
-            "absent after running opencode once in this repository, the plugin is not loading.",
+            "Run npm install --ignore-scripts in the project .opencode directory, then restart OpenCode.",
         )
+
+    if (destination / "node_modules" / "@opencode" / "plugin").is_dir():
+        expected = json.loads((paths.runtime() / "package.json").read_text()).get("overrides", {})
+        for package, version in expected.items():
+            target = destination / "node_modules" / package / "package.json"
+            try:
+                installed_version = json.loads(target.read_text()).get("version")
+            except (OSError, ValueError):
+                installed_version = None
+            if installed_version != version:
+                report.fail(f"Dependency {package} needs refresh", f"Expected {version}, found {installed_version}. Run npm install --ignore-scripts in .opencode after shunt update.")
 
     return manifest
 
@@ -212,6 +233,10 @@ def check_config(repo: pathlib.Path, report: Report) -> tuple[dict, dict]:
         for name, profile in (layer or {}).items():
             profiles[name] = {**profiles.get(name, {}), **(profile or {})}
     merged["profiles"] = profiles
+    merged["routing"] = {**(shared or {}).get("routing", {}), **(local or {}).get("routing", {})}
+    merged["routing"]["models"] = {**(shared or {}).get("routing", {}).get("models", {}), **(local or {}).get("routing", {}).get("models", {})}
+    if (shared or {}).get("allowedProviders") is not None:
+        merged["allowedProviders"] = [p for p in shared["allowedProviders"] if (local or {}).get("allowedProviders") is None or p in local["allowedProviders"]]
 
     # A fresh install has policy but no profiles, which is a state to explain
     # rather than a list of faults to report. Diagnosing it as four separate
@@ -277,7 +302,13 @@ def check_credentials(merged: dict, profiles: dict, report: Report) -> None:
 
     for name, profile in sorted((name, profiles[name]) for name in in_use):
         kind = profile.get("kind")
-        if kind == "vertex":
+        if kind == "opencode":
+            from .native_config import MODEL
+            if not MODEL.fullmatch(profile.get("model", "")):
+                report.fail(f'profile "{name}" has an invalid native model reference')
+            else:
+                report.info(f'profile "{name}" uses OpenCode-managed authentication', "Model availability and credentials are validated by the host at execution; no token is copied into Shunt.")
+        elif kind == "vertex":
             project = os.environ.get("GOOGLE_CLOUD_PROJECT") or profile.get("project", "")
             if not project or str(project).startswith(("CHANGE", "${")):
                 report.fail(
@@ -394,6 +425,17 @@ def check_roles(repo: pathlib.Path, merged: dict, report: Report) -> None:
     is fine as long as the boss and the workers come from different vendors, and
     it is wrong the moment one vendor serves both roles.
     """
+    routing = merged.get("routing", {})
+    if routing.get("orchestrator"):
+        from .native_config import MODEL
+        models = {"orchestrator": routing["orchestrator"], **routing.get("models", {}), **({"executor": routing["executor"]} if routing.get("executor") else {})}
+        allowed = merged.get("allowedProviders")
+        for role, model in models.items():
+            if not isinstance(model, str) or not MODEL.fullmatch(model): report.fail(f"Invalid model for {role}: {model}")
+            elif allowed is not None and model.split("/", 1)[0] not in allowed: report.fail(f"Disallowed provider for {role}: {model}")
+            else: report.ok(f"{role}: {model}")
+        report.info(f"Routing mode: {routing.get('mode', 'off')}; strategy: {routing.get('strategy', 'direct')}", "Select the shunt primary agent; existing agents and the global default are unchanged.")
+        return
     orchestrator = _orchestrator_model(repo)
     if not orchestrator:
         report.warn("cannot tell which model orchestrates", "No model in agents/orchestrator.md.")
@@ -481,25 +523,9 @@ def _orchestrator_model(repo: pathlib.Path) -> str | None:
 
 
 def check_policy(merged: dict, report: Report) -> None:
-    """allowedProviders constrains workers only, which is narrower than it sounds."""
     allowed = merged.get("allowedProviders")
-    if not allowed:
-        return
-
-    report.info(f"cloud policy: {', '.join(allowed)}")
-    remote_only = [p.id for p in CATALOGUE.values() if not p.remote]
-    if all(entry not in remote_only and entry != "ollama" for entry in allowed):
-        return
-
-    if set(allowed) <= {"ollama", "local", "lmstudio", "llamacpp"}:
-        report.warn(
-            "this repository is marked as not allowed to leave the machine, but that "
-            "only binds the workers",
-            "allowedProviders is enforced in resolveProfile, which the reader and writer\n"
-            "go through. The orchestrator's model comes from OpenCode's own config and is\n"
-            "not checked, so a cloud orchestrator still sees the code. Choose a local\n"
-            "orchestrator too if the restriction has to be real.",
-        )
+    if allowed is not None:
+        report.info(f"Provider policy: {', '.join(allowed) or 'none allowed'}", "OpenCode 2 session requests, Shunt worker calls and routes are checked. Local settings cannot widen the shared allowlist.")
 
 
 def check_activity(repo: pathlib.Path, report: Report) -> None:
@@ -612,12 +638,12 @@ def check_database(report: Report) -> None:
     try:
         with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
             sessions = connection.execute("SELECT COUNT(*) FROM session").fetchone()[0]
-        report.ok(f"opencode database readable, {sessions} sessions", "'shunt report' can measure real usage.")
+        report.ok(f"opencode database readable, {sessions} sessions", "Historical database is readable; OpenCode 2 child/native-worker accounting is not complete.")
     except sqlite3.Error as error:
         report.warn("opencode database is not readable", str(error)[:160])
 
 
-def run(repo: pathlib.Path) -> int:
+def run(repo: pathlib.Path, *, check_models: bool = False) -> int:
     report = Report()
     print(f"repository: {repo}\npackage:    opencode-shunt {paths.version()}\n")
 
@@ -628,6 +654,21 @@ def run(repo: pathlib.Path) -> int:
         if profiles:
             check_credentials(merged, profiles, report)
             check_roles(repo, merged, report)
+    if check_models:
+        try:
+            from .catalog import discover
+            available = {m.ref for m in discover(repo)}
+            routing = merged.get("routing", {})
+            refs = set(routing.get("models", {}).values()) | {routing.get("executor"), routing.get("orchestrator")}
+            missing = sorted(ref for ref in refs if ref and ref not in available)
+            if missing:
+                report.fail("Assigned models are unavailable", "\n".join(missing))
+            else:
+                report.ok("Assigned models are in the project catalog")
+            report.info("Inference authentication has not been tested", "Catalog visibility does not prove that a subscription or key still works.")
+        except (ValueError, OSError) as error:
+            report.fail("Cannot validate the live model catalog", str(error))
+
             check_policy(merged, report)
     check_activity(repo, report)
     check_database(report)

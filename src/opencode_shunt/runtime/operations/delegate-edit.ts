@@ -19,10 +19,10 @@
  * a diff touching most of the file, which is refused.
  */
 
-import { tool } from "@opencode-ai/plugin"
+import { tool } from "../lib/tool.ts"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { callWorker, loadConfig, resolveProfile, type WorkerProfile } from "../lib/worker"
+import { callWorker, loadConfig, resolveProfile, type WorkerProfile } from "../lib/worker.ts"
 import {
   DEFAULT_EDIT_PATHS,
   applyVerified,
@@ -37,8 +37,8 @@ import {
   resolveInside,
   stripFences,
   unifiedDiff,
-} from "../lib/guards"
-import { OUTPUT_DIR } from "../lib/output-shunt"
+} from "../lib/guards.ts"
+import { OUTPUT_DIR } from "../lib/output-shunt.ts"
 
 /** Below this there is nothing repetitive to delegate; just edit it. */
 const MIN_BYTES = 1_500
@@ -107,6 +107,9 @@ This reaches source code, not only tests: you review the diff it returns, so a m
     } catch (error: any) {
       return `delegate_edit error: ${args.path} ${error.message}.`
     }
+
+    await context.assertPermission("edit", [target.absolute])
+    await context.assertPermission("read", [target.absolute])
 
     if (looksSecret(target.displayPath)) {
       return `delegate_edit refused: ${target.displayPath} looks like a secret or credential file.`
@@ -188,7 +191,7 @@ This reaches source code, not only tests: you review the diff it returns, so a m
         active.profile,
         SYSTEM_PROMPT,
         `FILE: ${target.displayPath}\nINSTRUCTION: ${args.instruction}\n\nCONTENT:\n${before}`,
-        AbortSignal.timeout(300_000),
+        context.abort,
       )
     } catch (error: any) {
       await logTelemetry({
@@ -271,7 +274,7 @@ This reaches source code, not only tests: you review the diff it returns, so a m
     const backedUp = await backup(target.displayPath, before)
     const applied = await applyVerified(worktree, target, before, after)
 
-    if (!applied.ok) {
+    if (applied.ok === false) {
       await logTelemetry({
         tool: "delegate_edit",
         event: `refused-${applied.kind}`,
@@ -300,6 +303,8 @@ This reaches source code, not only tests: you review the diff it returns, so a m
       }
       return `delegate_edit failed: could not write ${target.displayPath} (${applied.detail}). It is unchanged.`
     }
+
+    const syntax = applied.syntax
 
     // Full diff kept aside so the preview can stay small; that is the whole point.
     const id = `edit-${Date.now().toString(36)}-${path.basename(target.displayPath).replace(/[^A-Za-z0-9_-]/g, "")}`.slice(-80)
@@ -369,6 +374,7 @@ This reaches source code, not only tests: you review the diff it returns, so a m
       change_fraction: Number(changeFraction.toFixed(3)),
       syntax: syntax.status,
       diff_id: stored ? id : null,
+      worker_usage_known: active.profile.kind !== "opencode",
       local_prompt_tokens: result.promptTokens,
       local_output_tokens: result.outputTokens,
       duration_ms: Date.now() - startedAt,

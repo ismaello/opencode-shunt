@@ -1,31 +1,46 @@
 {
-  "_comment": "Shared policy for this repository: safe to commit, and meant to be. Run 'shunt config' to fill it in, which also writes shunt.local.json with the profiles for this machine. What belongs here is what the repository decides; what belongs there is what one computer happens to have.",
-
-  "_writePaths": "Files delegate_write may create. The default covers only tests, fixtures and scaffolding: code whose correctness a test run can judge, and whose being wrong does not quietly change what the product does. 'shunt config' replaces this with the conventions it finds in your repository.",
+  "_comment": "Shared Shunt policy. Select native models with shunt config; model references and local engine details go in shunt.local.json.",
   "writePaths": [
     "tests/**",
     "test/**",
     "**/tests/**",
     "**/fixtures/**"
   ],
-
-  "_editPaths": "Files delegate_edit may modify. Wider than writePaths on purpose, and defaults to source code: an edit comes back as a diff of exactly what moved, after a backup, a size limit and a parser run, so the orchestrator reviews the change. Creating a file it never sees is the riskier act, not changing one it does. Holding edits to the test-only list was measured costing 39% on a real mechanical task. Regardless of what you put here, no worker can touch CI definitions, migrations, lockfiles or .opencode/ itself.",
-
-  "_bulkExempt": "Sessions allowed to read freely, because they are cheap. Entries are a provider ('ollama') or a specific model ('google-vertex/gemini-2.5-flash'). This is the most important list in the system and the easiest to get wrong in both directions: leave a worker out and it cannot do its job, put your orchestrator in and the whole system silently stops working. 'shunt doctor' checks both.",
   "bulkExempt": [
     "ollama",
+    "qengine",
     "lmstudio",
     "llamacpp",
     "local"
   ],
-
-  "_economics": "Inputs to the point at which delegating pays for itself, computed in lib/economics.ts rather than fixed. The defaults come from sixty measured sessions; 'shunt config' replaces them with numbers read from your own OpenCode history. The two that matter describe how you work rather than what things cost: longer conversations make delegation dearer, longer-lived context makes it cheaper.",
+  "routing": {
+    "mode": "off",
+    "maxDelegationsPerTurn": 4,
+    "maxSubagentMs": 120000,
+    "maxProviderRetries": 1,
+    "steps": 12,
+    "strategy": "direct",
+    "primarySteps": 24
+  },
+  "limits": {
+    "maxCallMs": 45000,
+    "maxToolMs": 90000,
+    "maxCallsPerTool": 2,
+    "maxQueueMs": 5000,
+    "localConcurrency": 1
+  },
+  "volume": {
+    "mode": "observe",
+    "output": "exact",
+    "minDelegateBytes": 25000
+  },
   "economics": {
+    "cacheWritePerMillion": 0,
+    "cacheReadPerMillion": 0,
+    "workerInPerMillion": 0,
+    "workerOutPerMillion": 0,
     "assumedConversationTokens": 25000,
     "remainingTurns": 3
   },
-
-  "_allowedProviders": "Optional whitelist of providers permitted to see this code, e.g. ['ollama'] for a repository that must not leave the machine. Enforced on the reader and the writer. NOT enforced on the orchestrator, whose model OpenCode chooses, so a cloud orchestrator still sees everything: choose a local one too if the restriction has to be real.",
-
-  "_profiles": "Worker profiles live in shunt.local.json, not here. They name local endpoints, project ids and hardware, none of which survive being cloned onto another machine."
+  "_allowedProviders": "Optional provider allowlist, checked for native session requests, workers and every Shunt route. Local configuration may narrow it, not widen it."
 }

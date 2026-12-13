@@ -7,6 +7,9 @@
  */
 
 import fs from "node:fs/promises"
+import { executions, workerSignal, withLocalSlot } from "./limits.ts"
+import { modelRef, type Routing } from "./routing.ts"
+import type { Limits } from "./limits.ts"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
@@ -18,7 +21,14 @@ export type WorkerProfile = {
    * "ollama" uses /api/chat. "openai-compatible" and "vertex" both use
    * /chat/completions; they differ only in how the request is authenticated.
    */
-  kind: "ollama" | "openai-compatible" | "vertex"
+  kind: "ollama" | "openai-compatible" | "vertex" | "opencode"
+  provider?: string
+  local?: boolean
+  timeoutMs?: number
+  maxOutputTokens?: number
+  /** Budget reservation only; native output limits remain owned by OpenCode. */
+  reservedOutputTokens?: number
+  request?: Record<string, unknown>
   /** Required except for "vertex", where it is derived from project and location. */
   baseURL?: string
   model: string
@@ -45,6 +55,10 @@ export type WorkerProfile = {
 
 export type ShuntConfig = {
   profile: string
+  routing?: Partial<Routing>
+  limits?: Partial<Limits>
+  volume?: { mode?: "off" | "observe" | "enforce"; output?: "exact" | "summary"; minDelegateBytes?: number }
+  bulkExempt?: string[]
   profiles: Record<string, WorkerProfile>
   /** Profile used when content does not fit the active one. Omit to chunk instead. */
   overflowProfile?: string
@@ -69,32 +83,11 @@ export type ShuntConfig = {
    * setting per repository are how long conversations run and how many turns
    * read content survives, since both are habits rather than constants.
    */
-  economics?: Partial<import("./economics").Economics>
+  economics?: Partial<import("./economics.ts").Economics>
 }
 
-/**
- * Last-resort fallback, used only when no configuration exists at all.
- *
- * Ollama at its default address, because it is the one worker that needs no
- * credentials and no account, so it is the only guess that can possibly work on
- * a machine we know nothing about. If it is not running, every tool fails with a
- * connection error naming this address, which is a far better outcome than
- * silently sending someone's code to a cloud they never chose.
- *
- * Run `shunt config` and none of this applies.
- */
-const DEFAULT_CONFIG: ShuntConfig = {
-  profile: "ollama-default",
-  profiles: {
-    "ollama-default": {
-      kind: "ollama",
-      baseURL: "http://127.0.0.1:11434",
-      model: "qwen3-coder:30b",
-      contextTokens: 32768,
-      costPerMillionInput: 0,
-    },
-  },
-}
+/** No implicit engine/model startup. Workers must be selected explicitly. */
+const DEFAULT_CONFIG: ShuntConfig = { profile: "", profiles: {} }
 
 const RESERVED_OUTPUT_TOKENS = 2048
 const RESERVED_PROMPT_TOKENS = 1000
@@ -106,7 +99,7 @@ const CHARS_PER_TOKEN = 3.2
  */
 const DEFAULT_MAX_CALL_CHARS = 400_000
 
-export const TIMEOUT_MS = Number(process.env.SHUNT_TIMEOUT_MS ?? 300_000)
+export const TIMEOUT_MS = Number(process.env.SHUNT_TIMEOUT_MS ?? 45_000)
 
 async function readConfigFile(file: string): Promise<Partial<ShuntConfig>> {
   try {
@@ -149,6 +142,13 @@ export async function loadConfig(worktree: string): Promise<ShuntConfig> {
     ...shared,
     ...local,
     profiles,
+    // Machine overrides may narrow a repository policy, never widen it.
+    allowedProviders: shared.allowedProviders
+      ? shared.allowedProviders.filter((id) => !local.allowedProviders || local.allowedProviders.includes(id))
+      : local.allowedProviders,
+    routing: { ...shared.routing, ...local.routing, models: { ...shared.routing?.models, ...local.routing?.models } },
+    limits: { ...shared.limits, ...local.limits },
+    volume: { ...shared.volume, ...local.volume },
   }
   // Env overrides exist for benchmarking one profile against another.
   if (process.env.SHUNT_PROFILE) merged.profile = process.env.SHUNT_PROFILE
@@ -175,6 +175,11 @@ export function resolveProfile(config: ShuntConfig, name?: string) {
       `unknown worker profile "${key}". Available: ${Object.keys(config.profiles).join(", ")}`,
     )
   }
+  if (!["opencode", "ollama", "openai-compatible", "vertex"].includes(profile.kind)) throw new Error(`Unknown worker kind: ${profile.kind}`)
+  if (!Number.isSafeInteger(profile.contextTokens) || profile.contextTokens < 4096) throw new Error("Worker contextTokens must be an integer of at least 4096")
+  for (const key of ["timeoutMs", "maxOutputTokens", "reservedOutputTokens", "maxCallChars"] as const) {
+    if (profile[key] !== undefined && (!Number.isSafeInteger(profile[key]) || profile[key]! <= 0)) throw new Error(`Worker ${key} must be a positive integer`)
+  }
   if (config.allowedProviders && !config.allowedProviders.includes(providerOf(profile))) {
     throw new Error(
       `profile "${key}" uses provider "${providerOf(profile)}", which this repository does not allow`,
@@ -184,7 +189,9 @@ export function resolveProfile(config: ShuntConfig, name?: string) {
 }
 
 /** Coarse provider identity, used only for the allowedProviders check. */
-function providerOf(profile: WorkerProfile): string {
+export function providerOf(profile: WorkerProfile): string {
+  if (profile.kind === "opencode") return modelRef(profile.model).providerID
+  if (profile.provider) return profile.provider
   if (profile.kind === "vertex") return "google"
   const host = (() => {
     try {
@@ -193,7 +200,7 @@ function providerOf(profile: WorkerProfile): string {
       return profile.baseURL ?? ""
     }
   })()
-  if (host === "127.0.0.1" || host === "localhost") return "ollama"
+  if (host === "127.0.0.1" || host === "localhost" || host === "[::1]") return profile.kind === "ollama" ? "ollama" : "local"
   if (host.endsWith("googleapis.com")) return "google"
   if (host.endsWith("opencode.ai")) return "opencode"
   if (profile.kind === "ollama") return "ollama"
@@ -257,8 +264,9 @@ async function vertexToken(): Promise<string> {
 /** How much line-numbered text fits in one call to this profile. */
 export function batchBudgetChars(profile: WorkerProfile): number {
   const fromContext = Math.floor(
-    (profile.contextTokens - RESERVED_OUTPUT_TOKENS - RESERVED_PROMPT_TOKENS) * CHARS_PER_TOKEN,
+    (profile.contextTokens - (profile.reservedOutputTokens ?? profile.maxOutputTokens ?? RESERVED_OUTPUT_TOKENS) - RESERVED_PROMPT_TOKENS) * CHARS_PER_TOKEN,
   )
+  if (fromContext <= 0) throw new Error("Worker context is smaller than the reserved prompt/output budget")
   return Math.min(fromContext, profile.maxCallChars ?? DEFAULT_MAX_CALL_CHARS)
 }
 
@@ -270,14 +278,20 @@ export type WorkerResult = {
   model: string
 }
 
-export async function callWorker(
+async function requestWorker(
   profile: WorkerProfile,
   system: string,
   user: string,
   signal: AbortSignal,
 ): Promise<WorkerResult> {
   const started = Date.now()
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])
+  const timeout = signal
+  if (profile.kind === "opencode") {
+    const native = executions.getStore()?.native
+    if (!native) throw new Error("Native workers require the OpenCode 2 plugin context.")
+    const result = await native(profile.model, `${system}\n\n${user}`, timeout)
+    return { ...result, text: result.text.trim(), ms: Date.now() - started, model: profile.model }
+  }
 
   if (profile.kind === "ollama") {
     const response = await fetch(`${profile.baseURL}/api/chat`, {
@@ -289,7 +303,7 @@ export async function callWorker(
         stream: false,
         keep_alive: profile.keepAlive ?? "30m",
         // Keep this equal to the Modelfile: changing num_ctx forces a ~5s reload.
-        options: { num_ctx: profile.contextTokens },
+        options: { ...profile.request, num_ctx: profile.contextTokens, num_predict: profile.maxOutputTokens ?? 2048 },
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },
@@ -331,6 +345,8 @@ export async function callWorker(
     },
     signal: timeout,
     body: JSON.stringify({
+      ...profile.request,
+      max_tokens: profile.maxOutputTokens ?? 2048,
       model: isVertex ? `google/${profile.model}` : profile.model,
       messages: [
         { role: "system", content: system },
@@ -349,4 +365,13 @@ export async function callWorker(
     ms: Date.now() - started,
     model: profile.model,
   }
+}
+
+/** All internal retries, coverage repairs and compression share one operation budget. */
+export async function callWorker(profile: WorkerProfile, system: string, user: string, signal: AbortSignal): Promise<WorkerResult> {
+  const combined = workerSignal(signal, profile.timeoutMs ?? TIMEOUT_MS)
+  if (system.length + user.length > (profile.maxCallChars ?? DEFAULT_MAX_CALL_CHARS) + 10_000) throw new Error("SHUNT worker input exceeds its configured character budget.")
+  const request = () => requestWorker(profile, system, user, combined)
+  const local = profile.local === true || profile.kind === "ollama" || /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/)/.test(profile.baseURL ?? "")
+  return local ? withLocalSlot(profile.provider ?? profile.baseURL ?? modelRef(profile.model).providerID, combined, request) : request()
 }

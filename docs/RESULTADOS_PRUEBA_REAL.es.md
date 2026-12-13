@@ -1,3 +1,5 @@
+> Historical version 3 documentation. For OpenCode 2 and Shunt 4 setup, limits and measurement caveats, see the current README.
+
 English: [REAL_RESULTS.md](REAL_RESULTS.md)
 
 # Montar un proyecto real con el sistema, y lo que salió mal

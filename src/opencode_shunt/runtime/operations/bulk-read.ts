@@ -1,4 +1,5 @@
-import { tool } from "@opencode-ai/plugin"
+import { DATA_DIR } from "../lib/state.ts"
+import { tool } from "../lib/tool.ts"
 import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
@@ -8,11 +9,11 @@ import {
   loadConfig,
   resolveProfile,
   type WorkerProfile,
-} from "../lib/worker"
-import { formatPathCheck, verifyPaths } from "../lib/verify-paths"
-import { readCoverage } from "../lib/coverage"
-import { assess, loadEconomics } from "../lib/economics"
-import { markCovered, prune } from "../lib/covered"
+} from "../lib/worker.ts"
+import { formatPathCheck, verifyPaths } from "../lib/verify-paths.ts"
+import { readCoverage } from "../lib/coverage.ts"
+import { assess, loadEconomics } from "../lib/economics.ts"
+import { fingerprint, markCovered, prune } from "../lib/covered.ts"
 
 const MAX_FILES = 20
 const MAX_BATCHES = 6
@@ -185,7 +186,7 @@ function packIntoBatches(chunks: FileChunk[], budget: number) {
 
 async function logTelemetry(entry: Record<string, unknown>) {
   try {
-    const dir = path.join(os.homedir(), ".local", "share", "opencode-shunt")
+    const dir = DATA_DIR
     await fs.mkdir(dir, { recursive: true })
     await fs.appendFile(
       path.join(dir, "telemetry.jsonl"),
@@ -232,6 +233,7 @@ Use this whenever you know which files matter and they are large. Follow up by r
     const budget = batchBudgetChars(active.profile)
     const chunks: FileChunk[] = []
     const skipped: string[] = []
+    const snapshots: Record<string, string> = {}
     const sizes: { displayPath: string; lines: number }[] = []
     let totalBytes = 0
     let totalLines = 0
@@ -261,6 +263,7 @@ Use this whenever you know which files matter and they are large. Follow up by r
         continue
       }
 
+      await context.assertPermission("read", [absolute])
       const buffer = await fs.readFile(absolute)
       if (buffer.subarray(0, 8000).includes(0)) {
         skipped.push(`${input} (binary content)`)
@@ -270,6 +273,7 @@ Use this whenever you know which files matter and they are large. Follow up by r
       const text = buffer.toString("utf8")
       const displayPath = path.relative(worktree, absolute)
       const lineCount = text.split("\n").length
+      snapshots[displayPath] = fingerprint(buffer)
       totalBytes += buffer.byteLength
       totalLines += lineCount
       sizes.push({ displayPath, lines: lineCount })
@@ -282,7 +286,7 @@ Use this whenever you know which files matter and they are large. Follow up by r
 
     const economics = loadEconomics(config.economics)
     const verdict = assess(totalBytes, economics)
-    const floor = MIN_BYTES_OVERRIDE ?? verdict.breakEvenChars
+    const floor = MIN_BYTES_OVERRIDE ?? config.volume?.minDelegateBytes ?? verdict.breakEvenChars
 
     if (totalBytes < floor) {
       await logTelemetry({
@@ -309,8 +313,7 @@ Use this whenever you know which files matter and they are large. Follow up by r
         `below the ${(floor / 1024).toFixed(1)} KB at which delegating starts to pay for itself.\n\n` +
         `${listing}${missing}\n\n` +
         `Read them yourself; the read shunt will not block you at this size. ` +
-        `The arithmetic: ${verdict.explain}, so delegating this would cost about ` +
-        `$${Math.abs(verdict.net).toFixed(3)} more than reading it.`
+        (config.volume?.minDelegateBytes !== undefined ? "This is the configured volume floor, not a monetary saving estimate." : `The arithmetic: ${verdict.explain}`)
       )
     }
 
@@ -510,7 +513,7 @@ Use this whenever you know which files matter and they are large. Follow up by r
     // in the same breath recorded x as covered, giving the read hook grounds to
     // block the orchestrator from ever looking at it. The one file known to be
     // missing evidence was the one hardest to get.
-    await markCovered(context.sessionID, worktree, [...analysed, ...notRelevant])
+    await markCovered(context.sessionID, worktree, [...analysed, ...notRelevant], snapshots, args.question)
     void prune()
 
     await logTelemetry({
@@ -536,6 +539,7 @@ Use this whenever you know which files matter and they are large. Follow up by r
       lines: totalLines,
       batches: running.length,
       failures,
+      worker_usage_known: usedProfile.profile.kind !== "opencode",
       local_prompt_tokens: promptTokens,
       local_output_tokens: outputTokens,
       paths_verified: checks.filter((c) => c.status === "VERIFIED").length,

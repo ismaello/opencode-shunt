@@ -1,13 +1,6 @@
-"""Keep bulk work off your expensive model.
+"""Configurable economical execution, deterministic tools and bounded expert help.
 
-A frontier model is worth its price for judgement and worthless for volume. This
-package installs the machinery that enforces that split inside OpenCode: bulk
-reading, file generation and repetitive edits go to a cheap model, and only the
-result comes back.
-
-The version here is the single source of truth. It is what pyproject reports,
-what the install manifest records, and what tells a repository its runtime is
-out of date.
+The version is the single source of truth for Python, npm and runtime manifests.
 """
 
-__version__ = "3.4.0"
+__version__ = "4.2.1"

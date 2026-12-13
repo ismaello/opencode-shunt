@@ -50,6 +50,7 @@ GITIGNORE_ENTRIES = [
     "bun.lock",
     paths.LOCAL_CONFIG,
     paths.MANIFEST_NAME,
+    "shunt-runs/",
 ]
 
 
@@ -176,6 +177,12 @@ def install(
     quiet: bool = False,
 ) -> int:
     destination = repo / ".opencode"
+    from .registration import entry_plan
+    try:
+        entry_path, entry_text, entry_changed = entry_plan(destination)
+    except (ValueError, OSError) as error:
+        print(f"Cannot register Shunt; no files changed: {error}")
+        return 1
     manifest = read_manifest(destination)
     recorded = manifest.get("files", {})
     installed = manifest.get("version", "none")
@@ -194,6 +201,17 @@ def install(
         plan[classify(source, destination / relative, recorded.get(relative))].append(relative)
 
     orphans = [name for name in recorded if name not in files and (destination / name).exists()]
+    legacy = {"plugins/shunt.ts", "tools/bulk-read.ts", "tools/delegate-write.ts", "tools/delegate-edit.ts", "tools/read-output.ts"}
+    for name in legacy:
+        if (destination / name).is_file() and name not in orphans:
+            orphans.append(name)
+    unsafe_orphans = [name for name in orphans if name in legacy and sha256(destination / name) != recorded.get(name)]
+    if unsafe_orphans and not force:
+        if not quiet:
+            print("Legacy entrypoints have local changes or no manifest. Migration stopped before writing:")
+            print("\n".join(unsafe_orphans))
+            print("Review them, then use --force to keep .bak copies and migrate.")
+        return 1
 
     if not quiet:
         print(f"repository: {repo}")
@@ -215,7 +233,7 @@ def install(
         if plan["current"]:
             print(f"already current: {len(plan['current'])} files")
         if orphans:
-            print("no longer shipped, left in place:")
+            print("no longer shipped (known unchanged files will be backed up and removed):")
             for name in orphans:
                 print(f"  {name}")
 
@@ -233,7 +251,7 @@ def install(
         print("Re-run with --force to take the shipped version; each replacement keeps a .bak.")
 
     if check:
-        if will_write or held_back:
+        if will_write or held_back or entry_changed or orphans:
             print(f"\nout of date: {len(will_write + held_back)} file(s) differ.")
             return 1
         print("\nup to date.")
@@ -246,20 +264,27 @@ def install(
             shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
         shutil.copy2(files[relative], target)
 
+    for relative in orphans:
+        target = destination / relative
+        if sha256(target) == recorded.get(relative) or (force and relative in legacy):
+            shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
+            target.unlink()
     destination.mkdir(parents=True, exist_ok=True)
     # Record the shipped hash only for what was actually written. Claiming we
     # installed the template over a config file we deliberately left alone would
     # make the next run see the user's own configuration as an outdated file.
     write_manifest(
         destination,
-        {k: v for k, v in files.items() if k not in plan["config"]},
-        keep={k: v for k, v in recorded.items() if k in plan["config"]},
+        {k: v for k, v in files.items() if k not in plan["config"] and (force or k not in held_back)},
+        keep={k: v for k, v in recorded.items() if k in plan["config"] or (not force and k in held_back)},
     )
     note = update_gitignore(destination)
+    if entry_changed:
+        entry_path.write_text(entry_text)
 
     if not quiet:
         print(f"\nwrote {len(will_write)} file(s)." if will_write else "\nnothing to write.")
         if note:
             print(note)
         print(f"installed {shipping} into {destination}")
-    return 0
+    return 1 if held_back and not force else 0

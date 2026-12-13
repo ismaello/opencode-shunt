@@ -1,3 +1,5 @@
+> Historical version 3 documentation. For OpenCode 2 and Shunt 4 setup, limits and measurement caveats, see the current README.
+
 # Building a real project with the system, and what went wrong
 
 Spanish: [RESULTADOS_PRUEBA_REAL.es.md](RESULTADOS_PRUEBA_REAL.es.md)

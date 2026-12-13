@@ -1,3 +1,5 @@
+import { executions } from "./limits.ts"
+import { DATA_DIR } from "./state.ts"
 /**
  * Output shunt: keep huge tool results out of the frontier context.
  *
@@ -15,9 +17,9 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
-import { batchBudgetChars, callWorker, type WorkerProfile } from "./worker"
+import { batchBudgetChars, callWorker, type WorkerProfile } from "./worker.ts"
 
-export const OUTPUT_DIR = path.join(os.homedir(), ".local", "share", "opencode-shunt", "outputs")
+export const OUTPUT_DIR = path.join(DATA_DIR, "outputs")
 
 export type OutputKind = "pytest" | "git-diff" | "generic"
 
@@ -171,6 +173,8 @@ export async function resolveCompleteOutput(received: string) {
   const match = received.match(TRUNCATION_NOTICE)
   if (!match) return { raw: received, recovered: false, sourcePath: undefined }
   try {
+    await executions.getStore()?.permission?.("read", [match[1]])
+    executions.getStore()?.signal.throwIfAborted()
     const raw = await fs.readFile(match[1], "utf8")
     return { raw, recovered: true, sourcePath: match[1] }
   } catch {

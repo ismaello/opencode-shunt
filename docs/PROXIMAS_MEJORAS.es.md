@@ -1,3 +1,5 @@
+> Historical version 3 documentation. For OpenCode 2 and Shunt 4 setup, limits and measurement caveats, see the current README.
+
 # Próximas mejoras
 
 Ordenadas por lo que aportarían frente a lo que cuestan. Cada una dice qué

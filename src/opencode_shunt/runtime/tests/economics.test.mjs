@@ -124,5 +124,8 @@ ok(
   worthBlocking(0, e, undefined, 0.9).breakEvenChars > block.breakEvenChars,
 )
 
+const unpriced = loadEconomics({cacheWritePerMillion:0,cacheReadPerMillion:0,workerInPerMillion:0,workerOutPerMillion:0})
+ok("unpriced models do not claim savings", !assess(100000,unpriced).worthwhile)
+ok("unpriced blocking is disabled without NaN", worthBlocking(100000,unpriced).breakEvenChars === Infinity)
 console.log(failed ? `\n${failed} check(s) failed` : "\nall checks passed")
 process.exit(failed ? 1 : 0)

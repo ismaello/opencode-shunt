@@ -1,21 +1,21 @@
-import type { Plugin } from "@opencode-ai/plugin"
+import { DATA_DIR } from "./state.ts"
 import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
-import { loadConfig, resolveProfile } from "../lib/worker"
-import { summariseOutput } from "../lib/output-shunt"
-import { wasCovered } from "../lib/covered"
-import { loadEconomics, worthBlocking } from "../lib/economics"
-import { resolveWorktree } from "../lib/worktree"
+import { loadConfig, resolveProfile } from "./worker.ts"
+import { summariseOutput } from "./output-shunt.ts"
+import { wasCovered } from "./covered.ts"
+import { assess, loadEconomics, worthBlocking } from "./economics.ts"
+import { resolveWorktree } from "./worktree.ts"
 
 // "enforce" blocks expensive reads, "observe" only records them.
-const MODE = (process.env.SHUNT_MODE ?? "enforce") as "enforce" | "observe"
+
 
 // Sessions cheap enough to read freely, which is the entire point of having them.
 // Entries are either a provider ("ollama") or a specific model
 // ("google/gemini-2.5-flash-lite"), because a worker is not necessarily local:
 // the same role can be filled by a GPU here or a cheap cloud model.
-const DEFAULT_EXEMPT = "ollama,lmstudio,llamacpp,local"
+const DEFAULT_EXEMPT = "ollama,lmstudio,llamacpp,local,qengine"
 
 // Agents that must see the world exactly as it is regardless of their model.
 // The benchmark control arm is only a control if nothing shunts it.
@@ -63,7 +63,7 @@ type SessionInfo = { agent: string; providerID: string; modelID: string }
 
 async function logTelemetry(entry: Record<string, unknown>) {
   try {
-    const dir = path.join(os.homedir(), ".local", "share", "opencode-shunt")
+    const dir = DATA_DIR
     await fs.mkdir(dir, { recursive: true })
     await fs.appendFile(
       path.join(dir, "telemetry.jsonl"),
@@ -108,7 +108,9 @@ function bulkTargets(command: string): string[] {
   return targets
 }
 
-export const ShuntPlugin: Plugin = async (input) => {
+export const createVolumeHooks = async (input: { worktree: string }) => {
+  const config = await loadConfig(input.worktree)
+  const MODE = process.env.SHUNT_MODE ?? config.volume?.mode ?? "observe"
   const { root: worktree, given, recovered } = await resolveWorktree(input.worktree)
   if (recovered) {
     await logTelemetry({
@@ -133,12 +135,12 @@ export const ShuntPlugin: Plugin = async (input) => {
       `SHUNT: ${what} (${detail}).\n` +
         `This would burn frontier context on bulk reading. Instead:\n` +
         `  - bulk_read(question, paths) to answer a question about these files locally, or\n` +
-        `  - @explorer if you do not yet know which files matter, or\n` +
+        `  - @shunt-explore if you do not yet know which files matter, or\n` +
         `  - read with offset/limit if you already know the exact lines you need.`,
     )
 
   return {
-    "chat.params": async (input) => {
+    "chat.params": async (input: any) => {
       sessions.set(input.sessionID, {
         agent: input.agent,
         providerID: input.model?.providerID ?? "unknown",
@@ -146,8 +148,8 @@ export const ShuntPlugin: Plugin = async (input) => {
       })
     },
 
-    "tool.execute.before": async (input, output) => {
-      if (input.tool !== "read" && input.tool !== "bash") return
+    "tool.execute.before": async (input: any, output: any) => {
+      if (MODE === "off" || (input.tool !== "read" && input.tool !== "bash")) return
 
       const session = sessions.get(input.sessionID)
       // Fail open: an unknown session is more likely a startup race than an
@@ -212,7 +214,8 @@ export const ShuntPlugin: Plugin = async (input) => {
           return
         }
 
-        const tooBig = size.bytes > MAX_BYTES || size.lines > MAX_LINES
+        const floor = config.volume?.minDelegateBytes ?? assess(size.bytes, economics).breakEvenChars
+        const tooBig = (size.bytes > MAX_BYTES || size.lines > MAX_LINES) && size.bytes >= floor
         if (!tooBig) {
           // A file the worker already summarised for this session is the one
           // case where a small read is still wasteful: the delegation was paid
@@ -273,6 +276,7 @@ export const ShuntPlugin: Plugin = async (input) => {
         }
         if (!size) continue
         if (size.bytes <= MAX_BYTES && size.lines <= MAX_LINES) continue
+        if (size.bytes < (config.volume?.minDelegateBytes ?? assess(size.bytes, economics).breakEvenChars)) continue
 
         await record(MODE === "enforce" ? "block" : "observe-would-block", {
           command: command.slice(0, 200),
@@ -290,8 +294,8 @@ export const ShuntPlugin: Plugin = async (input) => {
 
     // The read shunt keeps large files out of context; this keeps large tool
     // results out. One test run can cost more than the files it exercised.
-    "tool.execute.after": async (input, output) => {
-      if (input.tool !== "bash") return
+    "tool.execute.after": async (input: any, output: any) => {
+      if (MODE === "off" || input.tool !== "bash") return
       if (typeof output.output !== "string") return
 
       const lines = output.output.split("\n").length
@@ -302,6 +306,8 @@ export const ShuntPlugin: Plugin = async (input) => {
       if (isExempt(session.providerID, session.modelID, session.agent)) return
 
       const command = typeof input.args?.command === "string" ? input.args.command : "unknown"
+
+      if (config.volume?.output !== "summary" || /\b(git\s+(diff|status)|rg|grep|wc|find)\b/.test(command)) return
 
       // In observe mode, record what would have happened and change nothing. The
       // summary is not even generated, so measuring costs nothing either.
@@ -353,6 +359,7 @@ export const ShuntPlugin: Plugin = async (input) => {
           verbatim_dropped: summary.verbatimDropped,
           elided: summary.elided,
           noise_removed: summary.noiseRemoved,
+          worker_usage_known: profile.kind !== "opencode",
           local_prompt_tokens: summary.promptTokens,
           duration_ms: summary.ms,
         })

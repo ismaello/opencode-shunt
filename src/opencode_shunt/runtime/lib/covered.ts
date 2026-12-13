@@ -1,91 +1,57 @@
-/**
- * Remembers which files a worker already summarised in a session.
- *
- * This exists because of a measured failure. The orchestrator delegated a
- * six-file review to the worker exactly as intended, got back a summary at 73%
- * compression, and then read all six files in full anyway. Every file was small
- * enough that the read shunt could not object to any of them individually, so
- * the delegation added a round trip and a summary to a context that ended up
- * holding the whole codebase regardless: it cost more than not delegating.
- *
- * The prompt already asks for targeted follow-up reads. This makes the request
- * enforceable, by letting the read hook tell the difference between "read a
- * file" and "re-read a file I was just given a summary of".
- *
- * State lives on disk rather than in memory because the tool and the plugin are
- * separate modules and their sharing a process is an assumption, not a promise.
- * A missing or unreadable file means no record, which allows the read: failing
- * open matters more here than perfect bookkeeping.
- */
-
+/** Coverage is evidence for one snapshot, never a permanent property of a path. */
 import fs from "node:fs/promises"
 import path from "node:path"
-import os from "node:os"
-
-const STATE_DIR = path.join(os.homedir(), ".local", "share", "opencode-shunt", "covered")
-
-/** Session ids come from OpenCode, but they end up as filenames. */
-function stateFile(sessionID: string): string {
-  return path.join(STATE_DIR, `${sessionID.replace(/[^A-Za-z0-9_-]/g, "")}.json`.slice(-120))
+import { createHash, randomUUID } from "node:crypto"
+import { DATA_DIR } from "./state.ts"
+const STATE_DIR = path.join(DATA_DIR, "covered")
+export function fingerprint(text: string | Buffer): string { return createHash("sha256").update(text).digest("hex") }
+function stateFile(sessionID: string, worktree: string): string {
+  return path.join(STATE_DIR, `${fingerprint(`${sessionID}\0${path.resolve(worktree)}`)}.json`)
 }
-
-/** Repository-relative and normalised, so the tool and the hook agree on a key. */
-function key(worktree: string, filePath: string): string {
-  const absolute = path.resolve(worktree, filePath)
-  return path.relative(worktree, absolute)
+function key(worktree: string, filePath: string): string { return path.relative(worktree, path.resolve(worktree, filePath)) }
+type RecordFile = { hash: string; question?: string }
+async function read(file: string): Promise<Record<string, RecordFile>> {
+  try { const data = JSON.parse(await fs.readFile(file, "utf8")); return data.version === 2 ? data.files : {} } catch { return {} }
 }
-
-/** Record that these files were summarised for this session. */
-export async function markCovered(
-  sessionID: string,
-  worktree: string,
-  filePaths: string[],
-): Promise<void> {
+const locks = new Map<string, Promise<void>>()
+export async function markCovered(sessionID: string, worktree: string, filePaths: string[], snapshots?: Record<string, string>, question?: string): Promise<void> {
   if (!sessionID || !filePaths.length) return
-  try {
+  const file = stateFile(sessionID, worktree)
+  const pending = (locks.get(file) ?? Promise.resolve()).then(async () => {
+    const records = await read(file)
+    for (const filePath of filePaths) {
+      try {
+        const relative = key(worktree, filePath)
+        const current = fingerprint(await fs.readFile(path.resolve(worktree, filePath)))
+        const analysed = snapshots?.[relative] ?? current
+        if (analysed !== current) { delete records[relative]; continue }
+        records[relative] = { hash: analysed, ...(question ? { question } : {}) }
+      } catch { delete records[key(worktree, filePath)] }
+    }
     await fs.mkdir(STATE_DIR, { recursive: true })
-    const file = stateFile(sessionID)
-    const existing = await readCovered(sessionID)
-    for (const filePath of filePaths) existing.add(key(worktree, filePath))
-    await fs.writeFile(file, JSON.stringify({ at: Date.now(), files: [...existing] }), "utf8")
-  } catch {
-    // Never break a successful delegation over bookkeeping.
-  }
+    const temporary = `${file}.${randomUUID()}.tmp`
+    try {
+      await fs.writeFile(temporary, JSON.stringify({ version: 2, at: Date.now(), files: records }))
+      await fs.rename(temporary, file)
+    } finally { await fs.rm(temporary, { force: true }) }
+  }).catch(() => { /* Coverage must never break a successful read. */ })
+  locks.set(file, pending)
+  await pending
+  if (locks.get(file) === pending) locks.delete(file)
 }
-
-async function readCovered(sessionID: string): Promise<Set<string>> {
-  try {
-    const parsed = JSON.parse(await fs.readFile(stateFile(sessionID), "utf8"))
-    return new Set(Array.isArray(parsed?.files) ? parsed.files : [])
-  } catch {
-    return new Set()
-  }
-}
-
-/** Was this file already summarised for this session? */
-export async function wasCovered(
-  sessionID: string,
-  worktree: string,
-  filePath: string,
-): Promise<boolean> {
+export async function wasCovered(sessionID: string, worktree: string, filePath: string, question?: string): Promise<boolean> {
   if (!sessionID) return false
-  return (await readCovered(sessionID)).has(key(worktree, filePath))
+  try {
+    const record = (await read(stateFile(sessionID, worktree)))[key(worktree, filePath)]
+    return !!record && (!question || record.question === question) && record.hash === fingerprint(await fs.readFile(path.resolve(worktree, filePath)))
+  } catch { return false }
 }
-
-/**
- * Drop session records older than a day. Called opportunistically rather than
- * scheduled; the cost of an occasional stale file is nothing, and a cleanup
- * that can fail silently is preferable to a daemon.
- */
 export async function prune(maxAgeMs = 24 * 60 * 60 * 1000): Promise<void> {
   try {
-    const now = Date.now()
     for (const name of await fs.readdir(STATE_DIR)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
       const file = path.join(STATE_DIR, name)
-      const stat = await fs.stat(file)
-      if (now - stat.mtimeMs > maxAgeMs) await fs.rm(file, { force: true })
+      if (Date.now() - (await fs.stat(file)).mtimeMs > maxAgeMs) await fs.rm(file, { force: true })
     }
-  } catch {
-    // Nothing to prune, or nowhere to prune it from.
-  }
+  } catch { /* Best effort maintenance inside this module's state directory. */ }
 }

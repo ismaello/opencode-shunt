@@ -42,6 +42,9 @@ def main() -> int:
 
     print(f"building the Python wheel for {version}")
     shutil.rmtree(ROOT / "dist", ignore_errors=True)
+    shutil.rmtree(ROOT / "build", ignore_errors=True)
+    for egg in (ROOT / "src").glob("*.egg-info"):
+        shutil.rmtree(egg)
     subprocess.run([sys.executable, "-m", "build"], cwd=ROOT, check=True)
 
     # Only the wheel: installing it needs no build backend at the user's end,
@@ -49,6 +52,25 @@ def main() -> int:
     wheels = list((ROOT / "dist").glob("*.whl"))
     if len(wheels) != 1:
         sys.exit(f"expected exactly one wheel, found {[w.name for w in wheels]}")
+
+    # Verify the packaged code is exactly this source, including removal of
+    # obsolete V1 entrypoints. A stale build directory once resurrected them.
+    import zipfile
+    with zipfile.ZipFile(wheels[0]) as wheel:
+        packaged = {name for name in wheel.namelist() if name.startswith("opencode_shunt/")}
+        expected = set()
+        for source in (ROOT / "src/opencode_shunt").rglob("*"):
+            if not source.is_file() or "__pycache__" in source.parts:
+                continue
+            if source.suffix not in (".py", ".ts", ".json", ".md", ".mjs") and "modelfiles" not in source.parts:
+                continue
+            name = str(source.relative_to(ROOT / "src"))
+            expected.add(name)
+            if name not in packaged or wheel.read(name) != source.read_bytes():
+                sys.exit(f"Wheel audit failed: {name}")
+        if packaged != expected:
+            sys.exit(f"Unexpected wheel files: {sorted(packaged - expected)}")
+    print(f"audited {len(expected)} packaged source/runtime files")
 
     staged = NPM / "dist"
     shutil.rmtree(staged, ignore_errors=True)

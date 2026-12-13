@@ -1,6 +1,6 @@
 {
   "name": "opencode-shunt",
-  "version": "3.4.0",
+  "version": "4.2.1",
   "description": "Keep bulk work off your expensive model, in any OpenCode repository",
   "keywords": [
     "opencode",
@@ -28,6 +28,6 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=22.18"
   }
 }

@@ -47,6 +47,7 @@ function die(message, remedy) {
 // than whichever `python3` happens to point at.
 function findPython() {
   const candidates = [
+    "python3.14",
     "python3.13",
     "python3.12",
     "python3.11",
@@ -116,7 +117,7 @@ function install(venv, python) {
   const pip = path.join(binDir(venv), process.platform === "win32" ? "pip.exe" : "pip");
   const pipResult = spawnSync(
     pip,
-    ["install", "--quiet", "--disable-pip-version-check", path.join(__dirname, "..", "dist", sdist)],
+    ["install", "--no-index", "--no-deps", "--quiet", "--disable-pip-version-check", path.join(__dirname, "..", "dist", sdist)],
     { stdio: "inherit" },
   );
   if (pipResult.status !== 0) {

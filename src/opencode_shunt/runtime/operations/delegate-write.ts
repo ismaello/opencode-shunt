@@ -13,7 +13,7 @@
  * including when no check was possible.
  */
 
-import { tool } from "@opencode-ai/plugin"
+import { tool } from "../lib/tool.ts"
 import fs from "node:fs/promises"
 import path from "node:path"
 import {
@@ -22,7 +22,7 @@ import {
   loadConfig,
   resolveProfile,
   type WorkerProfile,
-} from "../lib/worker"
+} from "../lib/worker.ts"
 import {
   DEFAULT_WRITE_PATHS,
   applyVerified,
@@ -36,7 +36,7 @@ import {
   looksSecret,
   resolveInside,
   stripFences,
-} from "../lib/guards"
+} from "../lib/guards.ts"
 
 const MAX_REFERENCES = 8
 /** A generated test file has no business exceeding this. */
@@ -95,6 +95,9 @@ Do NOT use this for business logic, or for edits to a file that already exists a
     } catch (error: any) {
       return `delegate_write error: ${args.path} ${error.message}.`
     }
+
+    await context.assertPermission("edit", [target.absolute])
+    await context.assertPermission("read", [target.absolute])
 
     if (looksSecret(target.displayPath)) {
       return `delegate_write refused: ${target.displayPath} looks like a secret or credential file.`
@@ -161,6 +164,7 @@ Do NOT use this for business logic, or for edits to a file that already exists a
     let referenceChars = 0
 
     for (const input of paths) {
+      await context.assertPermission("read", [path.resolve(worktree, input)])
       if (looksSecret(input)) {
         skipped.push(`${input} (looks like a secret)`)
         continue
@@ -173,6 +177,7 @@ Do NOT use this for business logic, or for edits to a file that already exists a
           skipped.push(`${input} (outside worktree)`)
           continue
         }
+        await context.assertPermission("read", [real])
         const text = await fs.readFile(real, "utf8")
         if (referenceChars + text.length > budget) {
           skipped.push(`${input} (would exceed the worker's context)`)
@@ -196,7 +201,7 @@ Do NOT use this for business logic, or for edits to a file that already exists a
           "",
           references.length ? references.join("\n\n") : "(no reference files were readable)",
         ].join("\n"),
-        AbortSignal.timeout(300_000),
+        context.abort,
       )
     } catch (error: any) {
       await logTelemetry({
@@ -255,7 +260,7 @@ Do NOT use this for business logic, or for edits to a file that already exists a
     if (previous !== null) backedUp = await backup(target.displayPath, previous)
 
     const applied = await applyVerified(worktree, target, previous, body)
-    if (!applied.ok) {
+    if (applied.ok === false) {
       await logTelemetry({
         tool: "delegate_write",
         event: `refused-${applied.kind}`,
@@ -336,6 +341,7 @@ Do NOT use this for business logic, or for edits to a file that already exists a
       overwrote: previous !== null,
       syntax: syntax.status,
       symbols: symbols.length,
+      worker_usage_known: active.profile.kind !== "opencode",
       local_prompt_tokens: result.promptTokens,
       local_output_tokens: result.outputTokens,
       duration_ms: Date.now() - startedAt,

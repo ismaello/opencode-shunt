@@ -81,7 +81,7 @@ def test_the_price_on_screen_is_the_price_of_that_model():
     # The point is the separation, not a specific figure: prices move, and a
     # test pinned to one of them fails for the wrong reason.
     assert labels[pro] != labels[flash]
-    assert str(providers.prices_for_model(pro.split("/")[1])["price_in"]) in labels[pro]
+    assert f'{providers.prices_for_model(pro.split("/")[1])["price_in"]:g}' in labels[pro]
     assert "$0.3/M" in labels["google-vertex/gemini-2.5-flash"]
 
 
@@ -238,17 +238,28 @@ def test_a_cheaper_orchestrator_raises_the_bar_for_delegating():
 # --- price lookup, which decides thresholds rather than just reports ---------
 
 
-def test_a_bare_model_name_finds_its_prices():
+@pytest.fixture(autouse=True)
+def isolated_price_catalogue(monkeypatch, tmp_path):
+    monkeypatch.setattr("opencode_shunt.paths.opencode_models", lambda: tmp_path / "absent-models.json")
+    providers.refresh_prices()
+    yield
+    providers.refresh_prices()
+
+
+def test_a_bare_model_name_finds_its_prices(monkeypatch, tmp_path):
     """OpenCode records models without a provider prefix, which is all we get."""
+    monkeypatch.setattr("opencode_shunt.paths.opencode_models", lambda: tmp_path / "absent.json")
+    providers.refresh_prices()
     assert providers.prices_for_model("claude-opus-4-8")["price_out"] == 25.0
     assert providers.prices_for_model("gemini-2.5-pro")["price_out"] == 10.0
 
 
-def test_the_longest_match_wins():
+def test_the_longest_match_wins(monkeypatch):
     """"gpt-5.2" is a prefix of "gpt-5.2-mini", and pricing one as the other
     overstates a session's cost by five times."""
     assert providers.prices_for_model("gpt-5.2-mini")["price_in"] == 0.25
     assert providers.prices_for_model("gpt-5.2")["price_in"] == 1.75
+    monkeypatch.setitem(CATALOGUE["google-vertex"].model_prices, "gemini-2.5-flash-lite", {"price_in": 0.10})
     assert providers.prices_for_model("gemini-2.5-flash-lite")["price_in"] == 0.10
 
 

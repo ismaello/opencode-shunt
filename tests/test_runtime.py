@@ -9,6 +9,7 @@ suite, because it implies a guarantee it is not providing.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 
@@ -31,7 +32,7 @@ def test_suites_were_found():
 
 
 @pytest.mark.parametrize("suite", discover())
-def test_runtime_suite(suite: str):
+def test_runtime_suite(suite: str, tmp_path):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed, so the runtime suites cannot run")
@@ -47,6 +48,7 @@ def test_runtime_suite(suite: str):
         text=True,
         timeout=120,
         cwd=paths.runtime(),
+        env={**os.environ, "SHUNT_DATA_DIR": str(tmp_path / "shunt-state")},
     )
     if result.returncode != 0:
         pytest.fail(f"{suite} suite failed:\n{result.stdout[-3000:]}\n{result.stderr[-1000:]}")

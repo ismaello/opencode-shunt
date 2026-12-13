@@ -167,8 +167,8 @@ export function assess(
     net: saved - paid,
     explain:
       netRatePerToken <= 0
-        ? `the worker costs more per token than keeping the content out of context saves, ` +
-          `so delegating loses money at every size. Check the worker model in shunt.json.`
+        ? `no positive monetary saving is established for these prices, ` +
+          `so price-based delegation is disabled. Use explicit volume limits for local work.`
         : `keeping ~${Math.round(keptOut).toLocaleString()} tokens out of context saves ` +
           `$${saved.toFixed(3)} (written to cache once, then re-sent for ~${remainingTurns} turns), ` +
           `while the ${extraTurnsPerDelegation} extra round trips over a ` +
@@ -215,7 +215,9 @@ export function worthBlocking(
 
   // One extra turn, not two: nothing is delegated here, the model simply reads
   // differently. saved(chars) = paid, solved for chars.
-  const breakEvenTokens = (conversation * cacheReadPerMillion) / (kept * ratePerKeptToken)
+  const breakEvenTokens = ratePerKeptToken <= 0 || kept <= 0
+    ? Infinity
+    : (conversation * cacheReadPerMillion) / (kept * ratePerKeptToken)
   const breakEvenChars = Math.round(breakEvenTokens * charsPerToken * safetyMargin)
 
   return { worthwhile: contentChars >= breakEvenChars, breakEvenChars }

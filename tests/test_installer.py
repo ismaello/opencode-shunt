@@ -21,7 +21,7 @@ from opencode_shunt import installer, paths
 def test_the_packaged_runtime_is_present():
     """A wheel built without the TypeScript would install nothing and say it worked."""
     files = installer.shipped_files()
-    for required in ("plugins/shunt.ts", "tools/bulk-read.ts", "lib/worker.ts", "lib/economics.ts", "shunt.json"):
+    for required in ("plugins/shunt/index.ts", "operations/bulk-read.ts", "lib/worker.ts", "lib/economics.ts", "shunt.json"):
         assert required in files, f"{required} is not in the packaged runtime"
 
 
@@ -177,3 +177,15 @@ def test_merge_refuses_to_touch_malformed_json(tmp_path):
     note = installer.merge_opencode_json(tmp_path, {"ollama": {"npm": "x"}})
     assert "not valid JSON" in note
     assert target.read_text() == "{ not json"
+
+
+def test_held_back_file_never_claimed_as_newly_installed(tmp_path):
+    installer.install(tmp_path, quiet=True)
+    target = _a_code_file(tmp_path)
+    manifest_path = tmp_path / '.opencode' / paths.MANIFEST_NAME
+    before = json.loads(manifest_path.read_text())['files']['lib/guards.ts']
+    target.write_text('// mine\n')
+    assert installer.install(tmp_path, quiet=True) == 1
+    assert json.loads(manifest_path.read_text())['files']['lib/guards.ts'] == before
+    assert installer.install(tmp_path, quiet=True) == 1
+    assert target.read_text() == '// mine\n'
