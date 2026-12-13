@@ -1,5 +1,16 @@
 # Changes
 
+## 4.3.0
+
+- Add native usage, status and decision reports with explicit coverage gaps and dated API-equivalent pricing.
+- Add fast/balanced/thorough policies shared by Python and TypeScript; existing projects retain legacy behavior.
+- Bound controlled execution with global transport reservations, unified deadlines, cancellation and checkpoint-based recovery.
+- Require configured-check evidence before automatic repair; unresolved reviewer findings remain pending.
+- Add configuration backups, explicit single-model setup, test-command suggestions and conservative uninstall.
+- Update English/Spanish tutorials and provide frozen benchmark fixtures, independent acceptance and strong/economical native baselines.
+- Keep performance claims limited to the measured tasks, models and environment.
+
+
 ## 4.2.1
 
 - Explain the distinction between role selection and role activation before setup

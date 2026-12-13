@@ -4,22 +4,20 @@ import pathlib
 import shlex
 import sys
 
-INTRO = """Asignar roles decide QUIÉN puede trabajar; el comando que uses decide CUÁNDO.
-Configurar tres roles no hace que los tres participen en cada petición.
-El asistente prepara el chat directo; los otros recorridos se inician con shunt run.
-
-Formas de trabajar:
-  1. Chat: abre OpenCode y selecciona shunt. Por defecto empieza el ejecutor.
-  2. Trabajo con revisión: shunt run --task "…" --auto
-     Ejecutor → pruebas → revisor, si las pruebas pasan. Sin plan inicial.
-  3. Trabajo con planificación y revisión: shunt run --task "…" --plan --auto
-     Planificador → ejecutor → pruebas → revisor, si las pruebas pasan.
-Las opciones 2 y 3 necesitan un comando real de pruebas configurado.
-Manual/asistido y savings/balanced/speed eligen modelos, no la forma de trabajar.
+INTRO = """Los roles eligen QUIÉN trabaja. El perfil decide CUÁNDO en shunt run.
+Chat: abre OpenCode y selecciona shunt; empieza el ejecutor.
+Ejecución controlada: shunt run --task "…" --profile balanced --auto.
+fast: ejecutor + pruebas; una reparación como máximo.
+balanced: añade planificación/revisión por petición explícita o señales de riesgo.
+thorough: planificación, ejecución, pruebas y revisión siempre.
+legacy: conserva el recorrido anterior (revisión siempre).
+Los perfiles usan reglas, no un clasificador de pago. No detectan todo el riesgo.
+Manual/asistido elige modelos; savings/balanced/speed es la preferencia del selector.
+Consulta consumo sin trabajo nuevo: shunt usage --last o shunt usage --chat.
 """
 
 
-def explain(routing: dict) -> str:
+def explain(routing: dict, profile="legacy") -> str:
     models = routing.get('models', {})
     if not isinstance(models, dict):
         raise ValueError('routing.models must be an object')
@@ -28,7 +26,7 @@ def explain(routing: dict) -> str:
     mode = routing.get('mode', 'off')
     strategy = routing.get('strategy', 'direct')
     executor = routing.get('executor') or models.get('implement') or models.get('light') or '(sin configurar)'
-    lines = ['Asignar tres roles no activa los tres en cada petición.',
+    lines = [INTRO, 'Perfil efectivo: '+profile, 'Asignar tres roles no activa los tres en cada petición.',
              'Elige la forma de trabajar al iniciar cada tarea; no hace falta volver a configurar los modelos.', '']
     if strategy == 'delegated':
         lines += ['1. Chat con coordinador (estrategia avanzada delegated)',
@@ -37,19 +35,19 @@ def explain(routing: dict) -> str:
     else:
         lines += ['1. Chat directo (estrategia direct)', f'   Empieza el ejecutor: {executor}.',
                   '   Puede completar una tarea sin llamar al planificador ni al revisor.',
-                  '   Planificación/revisión: se permiten cuando las pides explícitamente; no se garantiza ese recorrido.',
-                  '   Reparación fuerte: una delegación tras dos fallos reales de shunt_check.']
+                  '   Planificación/revisión: las peticiones y el perfil permiten delegar; no se garantiza ese recorrido.',
+                  ('   Reparación fuerte: deshabilitada en fast.' if profile=='fast' else '   Reparación fuerte: una delegación tras dos fallos reales de shunt_check.')]
     lines += ['   Cómo usarlo: abre opencode y selecciona el agente shunt.', '',
-              '2. Trabajo con revisión (sin plan inicial)',
+              '2. Trabajo con revisión explícita',
               f'   Ejecutor {model("implement")} → pruebas → revisor {model("review")}.',
               '   El revisor interviene si las pruebas pasan.',
-              '   shunt run --task "Describe una tarea concreta" --auto', '',
+              '   shunt run --task "Describe una tarea concreta" --review --auto', '',
               '3. Trabajo con planificación y revisión',
               f'   Planificador {model("plan")} → ejecutor {model("implement")} → pruebas → revisor {model("review")}.',
               '   El planificador interviene al inicio; el revisor, si las pruebas pasan.',
-              '   shunt run --task "Describe una tarea concreta" --plan --auto', '',
-              f'En 2 y 3, los fallos permiten un arreglo del ejecutor y después uno de {model("repair")}.',
-              'Después se comprueba y revisa otra vez. Hay límites de tiempo y llamadas.', '']
+              '   shunt run --task "Describe una tarea concreta" --plan --review --auto', '',
+              ('En fast, los fallos permiten como máximo una reparación del ejecutor, sin experto.' if profile=='fast' else f'En 2 y 3, los fallos permiten un arreglo del ejecutor y después uno de {model("repair")}.') ,
+              'Solo los fallos de comprobaciones configuradas autorizan reparación; un revisor sin prueba deja revisión pendiente.', '']
     verification = routing.get('verification')
     if verification:
         if not isinstance(verification, list) or not all(isinstance(arg,str) for arg in verification):
@@ -79,8 +77,9 @@ def explain(routing: dict) -> str:
 def run(repo: pathlib.Path) -> int:
     from .setup import assignments
     try:
-        _, _, routing = assignments(repo)
-        print(explain(routing))
+        shared, local, routing = assignments(repo)
+        profile={**shared.get('workflow',{}),**local.get('workflow',{})}.get('profile','legacy')
+        print(explain(routing,profile))
         return 0
     except (ValueError, OSError) as error:
         print(f'Configuration error: {error}', file=sys.stderr)

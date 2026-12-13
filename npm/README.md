@@ -1,4 +1,4 @@
-# opencode-shunt 4.2
+# opencode-shunt 4.3
 
 Three configurable roles for OpenCode 2: planner, economical executor and independent
 reviewer. Deterministic diff/search/count/list operations need no model.
@@ -6,7 +6,7 @@ reviewer. Deterministic diff/search/count/list operations need no model.
 Install the supplied release tarball, then configure each project:
 
 ```sh
-npm install -g ./opencode-shunt-4.2.1.tgz
+npm install -g ./opencode-shunt-4.3.0.tgz
 cd your-project
 shunt setup
 shunt doctor --models
@@ -14,8 +14,10 @@ shunt doctor --models
 
 Assigning roles does not run all of them on every request. See `shunt modes`:
 - OpenCode + **shunt**: direct chat starts with the executor; other roles are conditional.
-- `shunt run --task 'Fix the parser' --auto`: executor, tests and review.
-- Add `--plan`: start with the strong planner as well.
+- `shunt run --task 'Fix the parser' --auto`: executor and configured checks; review depends on profile/risk.
+- Add `--plan --review`: require strong planning and an independent review.
+- `shunt usage --last` or `--chat`: inspect existing usage without starting work.
+- `shunt status`, `shunt explain`, `shunt cancel`, `shunt resume`: inspect and recover.
 
 Both `run` forms require a configured test command and start new model work.
 In an empty project, create initial code/tests in direct chat, then configure the

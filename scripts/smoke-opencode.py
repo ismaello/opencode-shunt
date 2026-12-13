@@ -1,7 +1,7 @@
 """Exercise OpenCode 2 with a scripted localhost provider, isolated state, no paid calls.
 Run after npm ci: python scripts/smoke-opencode.py exact (or route-light, route-plan, denied, native-worker).
 """
-import json, os, pathlib, subprocess, threading, time, sys, tempfile
+import json, os, pathlib, subprocess, threading, time, sys, tempfile, signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 project=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(project/'src'))
@@ -25,6 +25,11 @@ class Handler(BaseHTTPRequestHandler):
   data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
   requests.append(data)
   (base/'host-requests.json').write_text(json.dumps(requests,indent=2))
+  if scenario=='workflow-auth':
+   self.send_response(401);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{"error":{"message":"ChatGPT sign-in expired or revoked"}}');return
+  if scenario=='workflow-timeout':time.sleep(3)
+  if scenario=='workflow-cancel' and len(requests)==1:time.sleep(2)
+  if scenario=='workflow-deadline':time.sleep(.4)
   has_tools = bool(data.get('tools'))
   previous_tool = any(m.get('role')=='tool' for m in data.get('messages',[]))
   is_child = any('Think through the requirements' in str(m.get('content','')) or 'Repair the concrete failing checks' in str(m.get('content','')) or 'Answer the bounded question' in str(m.get('content','')) for m in data.get('messages',[]) if m.get('role')=='system')
@@ -47,10 +52,11 @@ class Handler(BaseHTTPRequestHandler):
    system=' '.join(str(m.get('content','')) for m in data.get('messages',[]) if m.get('role')=='system')
    call=None
    if 'Review correctness and risks independently' in system:
-    reply=json.dumps({'verdict':'pass','issues':[],'checked':['fixture file and check']})
+    reply=json.dumps({'verdict':'repair' if scenario=='workflow-review' else 'pass','issues':[{'file':'passes','problem':'unsupported claim','evidence':'model speculation'}] if scenario=='workflow-review' else [],'checked':['fixture file and check']})
    elif ('Implement only the scoped change' in system or 'Repair the concrete failing checks' in system) and has_tools and not previous_tool:
-    if scenario=='workflow' or 'Repair the concrete failing checks' in system:
+    if scenario!='workflow-repair' or 'Repair the concrete failing checks' in system:
      call={'name':'write','arguments':json.dumps({'path':str(root/'passes'),'content':'ready\n'})}
+  if scenario=='uninstall':call=None
   response={'id':'chatcmpl-smoke' ,'object':'chat.completion','created':int(time.time()),'model':data.get('model','light'),'choices':[{'index':0,'message':{'role':'assistant','content':reply},'finish_reason':'stop'}],'usage':{'prompt_tokens':10,'completion_tokens':2,'total_tokens':12}}
   if call:
    response['choices']=[{'index':0,'message':{'role':'assistant','content':None,'tool_calls':[{'id':'call_smoke','type':'function','function':call}]},'finish_reason':'tool_calls'}]
@@ -73,29 +79,64 @@ local_path=root/'.opencode/shunt.local.json'
 local_config=json.loads(local_path.read_text())
 if scenario not in ('direct-check','direct-escalation'):local_config['routing'].pop('verification',None)
 local_path.write_text(json.dumps(local_config))
+if scenario=='uninstall':
+ from opencode_shunt.uninstall import run as uninstall
+ entry=root/'.opencode/plugins/shunt/index.ts';entry.write_text('// user modification\n'+entry.read_text())
+ assert uninstall(root)==0
 env={**os.environ,'SHUNT_DATA_DIR':str(base/'opencode-test/shunt'),'OPENCODE_DISABLE_AUTOUPDATE':'1'}
 for name,folder in [('XDG_DATA_HOME','data'),('XDG_CACHE_HOME','cache'),('XDG_CONFIG_HOME','config'),('XDG_STATE_HOME','state')]:env[name]=str(base/'opencode-test'/folder)
 try:
  if scenario.startswith('workflow'):
   local_config['routing']['verification']=['python3','check.py']
   local_path.write_text(json.dumps(local_config))
+  if scenario=='workflow-budget':local_config['workflow']={'max_calls':1}
+  if scenario=='workflow-cost':
+   local_config['workflow']={'max_cost_usd':.000001}
+   local_config['accounting']={'prices':{'as_of':'2026-12-13','source':'fixture','rates':{'mock/strong':{'input':1,'output':1,'cache_read':1,'cache_write':1,'context_limit':1000000}}}}
+  if scenario=='workflow-timeout':local_config['workflow']={'phase_timeout':1}
+  if scenario=='workflow-deadline':
+   local_config['routing']['maxSubagentMs']=100;local_config['workflow']={'phase_timeout':5}
+  local_path.write_text(json.dumps(local_config))
   env['PYTHONPATH']=str(project/'src')
-  result=subprocess.run([sys.executable,'-m','opencode_shunt.cli','run',str(root),'--task','Create the passes marker file with ready in it. Preserve all tests.','--plan','--auto','--timeout','90'],cwd=root,env=env,capture_output=True,text=True,timeout=100)
+  argv=[sys.executable,'-m','opencode_shunt.cli','run',str(root),'--task','Create the passes marker file with ready in it. Preserve all tests.','--plan','--auto','--timeout','90']
+  if scenario=='workflow-cancel':
+   process=subprocess.Popen(argv,cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+   deadline=time.monotonic()+30
+   while not requests and time.monotonic()<deadline:time.sleep(.05)
+   assert requests,'No request to cancel'
+   subprocess.run([sys.executable,'-m','opencode_shunt.cli','cancel',str(root)],env=env,check=True,capture_output=True)
+   process.communicate(timeout=10)
+   assert process.returncode==130
+   stopped=json.loads(next((root/'.opencode/shunt-runs').glob('*/report.json')).read_text())
+   assert stopped['status']=='cancelled' and len(stopped['phases'])==1
+   time.sleep(2)
+   result=subprocess.run([sys.executable,'-m','opencode_shunt.cli','resume',str(root),'--verify-current','--auto'],cwd=root,env=env,capture_output=True,text=True,timeout=90)
+  else:result=subprocess.run(argv,cwd=root,env=env,capture_output=True,text=True,timeout=100)
  else:
-  result=subprocess.run(['opencode','run','--standalone','--auto','--agent','shunt','--format','json','Reply SMOKE_OK'],cwd=root,env=env,capture_output=True,text=True,timeout=40)
+  result=subprocess.run(['opencode','run','--standalone','--auto','--agent','build' if scenario=='uninstall' else 'shunt','--format','json','Reply SMOKE_OK'],cwd=root,env=env,capture_output=True,text=True,timeout=40)
  (base/f'host-smoke-{scenario}-result.json').write_text(json.dumps({'returncode':result.returncode,'stdout':result.stdout,'stderr':result.stderr,'request_count':len(requests)},indent=2))
  events=[json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
  tool_events=[e for e in events if e.get('type')=='tool_use']
  print(json.dumps({'scenario':scenario,'returncode':result.returncode,'tools':[{"tool":e['part'].get('tool'),"status":e['part']['state']['status']} for e in tool_events],'stderr':result.stderr[-1000:],'request_models':[r.get('model') for r in requests]}))
- if result.returncode:
+ expected_failure=scenario in ('workflow-budget','workflow-timeout','workflow-auth','workflow-review','workflow-cost')
+ if result.returncode and not expected_failure:
   print(result.stdout[-3000:]);raise SystemExit(result.returncode)
  if scenario.startswith('workflow'):
   workflow=json.loads(next((root/'.opencode/shunt-runs').glob('*/report.json')).read_text())
-  assert workflow['status']=='passed', workflow
+  expected={'workflow-budget':'budget_exhausted','workflow-timeout':'budget_exhausted','workflow-auth':'provider_error','workflow-review':'review_pending','workflow-cost':'budget_exhausted'}.get(scenario,'passed')
+  assert workflow['status']==expected, (workflow['status'],workflow.get('error_code'))
   roles=[p['role'] for p in workflow['phases']]
-  assert roles==(['plan','implement','review'] if scenario=='workflow' else ['plan','implement','implement','repair','review']), roles
+  if not expected_failure and scenario!='workflow-cancel':assert roles==(['plan','implement','review'] if scenario!='workflow-repair' else ['plan','implement','implement','repair','review']), roles
+  if scenario=='workflow-cost':assert len(requests)==0
+  if scenario=='workflow-budget':assert len(requests)==1, len(requests)
+  if scenario=='workflow-cancel':assert roles==['plan','plan','implement','review']
+  if scenario=='workflow-review':assert roles==['plan','implement','review'], roles
+  if not expected_failure and scenario!='workflow-cancel':assert workflow['budget_consumption']['calls']==len(requests), 'Missing or duplicate reservation'
   assert workflow['total_cost_usd'] is None
   print(json.dumps({'workflow':roles,'checks':[c['exit_code'] for c in workflow['checks']]}))
+ if scenario=='uninstall':
+  assert all(not any(t['function']['name'].startswith('shunt_') for t in r.get('tools',[])) for r in requests)
+  assert (root/'.opencode/shunt-uninstalled-backup/plugins/shunt/index.ts').exists()
  if scenario in ('exact','retry'):
   assert any(e['part'].get('tool')=='shunt_exact' and e['part']['state']['status']=='completed' for e in tool_events), 'Exact tool did not complete'
  if scenario in ('direct-check','direct-escalation'):

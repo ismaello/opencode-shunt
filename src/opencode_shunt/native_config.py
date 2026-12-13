@@ -24,7 +24,8 @@ def build(shared: dict, local: dict, *, orchestrator: str | None = None, light: 
           verify_command: str | None = None, mode: str | None = None, local_providers: list[str] | None = None,
           allowed_providers: list[str] | None = None, context_tokens: int | None = None,
           max_call_seconds: int | None = None, max_tool_seconds: int | None = None,
-          max_worker_calls: int | None = None) -> tuple[dict, dict]:
+          max_worker_calls: int | None = None, profile=None, price_file=None, review_check=None,
+          max_calls=None, max_tokens=None, max_cost_usd=None, max_output_tokens=None, timeout=None, phase_timeout=None) -> tuple[dict, dict]:
     shared = json.loads(json.dumps(shared))
     local = json.loads(json.dumps(local))
     previous = {**shared.get("routing", {}), **local.get("routing", {})}
@@ -95,6 +96,24 @@ def build(shared: dict, local: dict, *, orchestrator: str | None = None, light: 
         else:
             economics.setdefault(key, 0)
     shared["bulkExempt"] = list(dict.fromkeys([*shared.get("bulkExempt", []), *local_ids, *[ref for ref in (light, writer) if ref != orchestrator]]))
+    from . import policy, accounting
+    workflow={**shared.get('workflow',{}),**local.get('workflow',{})}
+    changes={k:v for k,v in dict(profile=profile,max_calls=max_calls,max_tokens=max_tokens,
+        max_cost_usd=max_cost_usd,max_output_tokens=max_output_tokens,timeout=timeout,phase_timeout=phase_timeout).items() if v is not None}
+    if changes or review_check:
+        workflow.update(changes)
+        if review_check:
+            checks=workflow.setdefault('review_checks',{})
+            for item in review_check:
+                name,separator,value=item.partition('=')
+                argv=shlex.split(value)
+                if not separator or not name.strip() or len(name)>80 or not argv:raise ValueError('Use --review-check NAME=command')
+                checks[name]=argv
+        shared['workflow']=policy.settings(workflow)
+        local.pop('workflow',None)
+    if price_file:
+        prices=accounting.validate_prices(read(pathlib.Path(price_file)))
+        local['accounting']={'prices':prices}
     return shared, local
 
 
@@ -130,6 +149,13 @@ def save(repo: pathlib.Path, shared: dict, local: dict, host_policy=None) -> Non
     if host_policy:
         values.append(host_policy)
     for target, content in values:
+        if target.exists() and target.read_text()!=content:
+            import hashlib
+            previous=target.read_bytes()
+            backup=target.with_name(target.name+'.'+hashlib.sha256(previous).hexdigest()[:12]+'.bak')
+            if not backup.exists():
+                backup.write_bytes(previous)
+                backup.chmod(0o600)
         descriptor, name = tempfile.mkstemp(prefix=".shunt-", suffix=".tmp", dir=directory)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:

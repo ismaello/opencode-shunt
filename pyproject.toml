@@ -18,7 +18,7 @@ classifiers = [
   "Intended Audience :: Developers",
   # No licence classifier: PEP 639 expresses it in the `license` field above,
   # and having both is now rejected.
-  "Operating System :: OS Independent",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",

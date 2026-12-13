@@ -1,3 +1,5 @@
+> Historical document: describes an earlier release. For 4.3 behavior, use the current README and tutorials.
+
 # Medición del ejecutor directo — 12 de diciembre de 2026
 
 Se construyó un tres en raya de terminal con Python, PvP y CPU minimax. El encargo y las 30 pruebas independientes se mantuvieron idénticos. Las pruebas incluyen recorrer todas las respuestas humanas posibles contra la política de CPU para ambos jugadores. Los archivos generados se comprobaron también fuera del agente.

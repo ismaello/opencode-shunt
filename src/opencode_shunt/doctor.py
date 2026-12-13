@@ -193,6 +193,22 @@ def check_config(repo: pathlib.Path, report: Report) -> tuple[dict, dict]:
                 "normally, and nothing is shunted or recorded.",
             )
 
+    for cfg in (shared or {}, local or {}):
+        for key in ('routing','profiles','workflow','accounting'):
+            if key in cfg and not isinstance(cfg[key],dict):
+                report.fail('Invalid configuration',key+' must be an object')
+                return {},{}
+        if any(not isinstance(p,dict) for p in cfg.get('profiles',{}).values()):
+            report.fail('Invalid configuration','Each profile must be an object');return {},{}
+        if not isinstance(cfg.get('routing',{}).get('models',{}),dict):
+            report.fail('Invalid configuration','routing.models must be an object');return {},{}
+    try:
+        from . import policy, accounting
+        policy.settings({**(shared or {}).get('workflow',{}),**(local or {}).get('workflow',{})})
+        accounting.validate_prices((local or {}).get('accounting',(shared or {}).get('accounting',{})).get('prices'))
+    except ValueError as error:
+        report.fail('Invalid workflow or price settings',str(error));return {},{}
+
     if shared is None and not shared_error:
         report.warn("no shunt.json", "The runtime falls back to built-in defaults.")
 
@@ -550,8 +566,13 @@ def check_activity(repo: pathlib.Path, report: Report) -> None:
     # Telemetry is one file per machine. Reporting all of it in a repository
     # that has never been used makes doctor announce savings earned elsewhere,
     # which is the one thing this command cannot afford to do.
-    mine = paths.sessions_in(repo)
-    scoped = mine is not None
+    from . import accounting
+    usage=accounting.collect(repo)
+    if usage['coverage']=='unavailable':
+        report.info('Historical telemetry cannot be scoped to this project', 'No activity totals reported. Use shunt usage after host accounting is available.')
+        return
+    mine = {s['id'] for s in usage['sessions']}
+    scoped = True
     if scoped:
         rows = [r for r in rows if r.get("sessionID") in mine]
         if not rows:
@@ -631,16 +652,14 @@ def check_activity(repo: pathlib.Path, report: Report) -> None:
 
 def check_database(report: Report) -> None:
     """OpenCode's own accounting, which is where real savings get measured."""
-    database = paths.opencode_db()
-    if not database.is_file():
-        report.info("no opencode database found", "'shunt report' needs it to measure real sessions.")
-        return
+    from . import accounting
     try:
-        with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-            sessions = connection.execute("SELECT COUNT(*) FROM session").fetchone()[0]
-        report.ok(f"opencode database readable, {sessions} sessions", "Historical database is readable; OpenCode 2 child/native-worker accounting is not complete.")
-    except sqlite3.Error as error:
-        report.warn("opencode database is not readable", str(error)[:160])
+        database=accounting.database()
+        with sqlite3.connect(f"file:{database}?mode=ro",uri=True) as connection:
+            count=connection.execute("SELECT COUNT(*) FROM session_v2").fetchone()[0]
+        report.ok(f"OpenCode 2 accounting readable: {count} sessions", "Use shunt usage --last or --chat; provider invoices are separate.")
+    except (ValueError,OSError,sqlite3.Error,subprocess.SubprocessError) as error:
+        report.warn("Native accounting unavailable",str(error)[:160])
 
 
 def run(repo: pathlib.Path, *, check_models: bool = False) -> int:
@@ -648,6 +667,7 @@ def run(repo: pathlib.Path, *, check_models: bool = False) -> int:
     print(f"repository: {repo}\npackage:    opencode-shunt {paths.version()}\n")
 
     check_opencode(report)
+    merged = {}
     manifest = check_install(repo, report)
     if manifest is not None or (repo / ".opencode").is_dir():
         merged, profiles = check_config(repo, report)
@@ -669,7 +689,7 @@ def run(repo: pathlib.Path, *, check_models: bool = False) -> int:
         except (ValueError, OSError) as error:
             report.fail("Cannot validate the live model catalog", str(error))
 
-            check_policy(merged, report)
+    check_policy(merged, report)
     check_activity(repo, report)
     check_database(report)
 

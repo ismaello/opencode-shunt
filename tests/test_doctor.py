@@ -41,7 +41,7 @@ def telemetry(tmp_path, monkeypatch):
     def write(rows: list[dict], owned: bool = True) -> None:
         log.write_text("\n".join(json.dumps(row) for row in rows))
         sessions = {row.get("sessionID") for row in rows} if owned else set()
-        monkeypatch.setattr("opencode_shunt.paths.sessions_in", lambda repo: sessions)
+        monkeypatch.setattr("opencode_shunt.accounting.collect", lambda repo: {"coverage":"complete","sessions":[{"id":s} for s in sessions]})
 
     return write
 
@@ -291,3 +291,11 @@ def test_malformed_json_is_the_loudest_failure(tmp_path):
     failure = next(f for f in report.findings if f.level == FAIL)
     assert "not valid JSON" in failure.title
     assert "quietest failure" in failure.detail
+
+
+def test_unknown_accounting_does_not_credit_another_project(tmp_path,telemetry,monkeypatch):
+    telemetry([delegation('2026-12-13T10:00:00Z')])
+    monkeypatch.setattr('opencode_shunt.accounting.collect',lambda repo:{'coverage':'unavailable'})
+    report=Report();check_activity(tmp_path,report)
+    assert not any(f.level=="ok" for f in report.findings)
+    assert any('cannot be scoped' in f.title for f in report.findings)

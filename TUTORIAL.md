@@ -1,48 +1,55 @@
-# Shunt 4.2 quick start
+# Shunt 4.3 quick start
 
-1. Install OpenCode 2.5.1, Python 3.10+, Node 22.18+, npm, Git and ripgrep. Connect
-   your providers through OpenCode. End-to-end validation currently covers Linux.
-2. Install the supplied wheel with `pipx install ./opencode_shunt-4.2.1-py3-none-any.whl`.
-3. Enter your project and run `shunt setup`. Choose manual or assisted roles, set
-   your actual verification command, review the proposal and save it. No model is
-   called during setup. Runtime dependencies install through npm with scripts disabled.
-4. Run `shunt doctor --models`. This checks catalog visibility, not live inference
-   authentication. Use `opencode auth login` if a later request reports expired auth.
-5. Run `shunt modes` to see **when** each assigned model participates and whether
-   the project has a verification command. This does not run a model.
+1. Install Linux prerequisites: OpenCode >=2.5.1,<3, Python 3.10+, Node 22.18+,
+   npm, Git and ripgrep. Connect providers in OpenCode.
+2. Install the supplied wheel: `pipx install ./opencode_shunt-4.3.0-py3-none-any.whl`.
+   Alternatively use `npm install -g ./opencode-shunt-4.3.0.tgz`.
+3. Create or enter a project and run `shunt setup`. Choose roles manually or use
+   assisted recommendations. Select a work profile and an existing test command.
+   Nothing is inferred during setup. In an empty project leave tests unset.
+4. Run `shunt doctor --models`, `shunt roles` and `shunt modes`. Model discovery
+   checks availability, not live authentication. Reconnect in OpenCode if needed.
+5. For a new project, open `opencode`, select `shunt`, and request initial code and
+   meaningful tests. Then configure their command, e.g.
+   `shunt config --verify-command 'npm test' --profile balanced`.
+6. Run a bounded task: `shunt run --task 'Fix the parser' --auto`. Use `--plan`
+   and/or `--review` to require those phases. Use `--profile thorough` for both.
+7. Inspect `shunt status`, `shunt explain`, `shunt usage --last`. Inspect previous
+   ordinary chat with `shunt usage --chat`. These commands make no model calls.
 
-**Choosing three roles does not run all three on every request.** Manual/assisted
-setup selects models; savings/balanced/speed are model-selection preferences.
-Setup prepares direct chat. Choose the work sequence for each task:
+`balanced` normally uses executor + tests; risk signals can add strong planning
+and review. `fast` has one economical repair and no expert repair. `legacy`
+retains the old always-review behavior. Existing projects are not silently migrated.
+Chat uses the same policy for delegation eligibility, but only CLI execution
+controls sequencing, protected tests, global budgets and resume.
 
-| Way to work | Sequence | Start with |
-|---|---|---|
-| Direct chat | Executor first; other roles are conditional | OpenCode, then select `shunt` |
-| Implementation with review | Executor → tests → reviewer if tests pass | `shunt run --task "…" --auto` |
-| Planning and review | Planner → executor → tests → reviewer if tests pass | `shunt run --task "…" --plan --auto` |
+For interruptions, use `shunt cancel`, inspect the working diff, then
+`shunt resume --run last --verify-current --auto`. Changed configuration or an
+expired total budget requires a new run. Unverified reviewer claims remain
+`review_pending`; strengthen the acceptance evidence before starting another run.
+No automatic rollback is performed.
 
-Use the last form to start with your strong planner. In direct chat, a task may
-finish entirely on the executor. Explicit planning/review requests permit a
-corresponding delegation but do not guarantee the full three-role sequence.
+Optional pricing: create a JSON object with `as_of`, `source`, and `rates`, keyed
+by `provider/model` without variant. Each rate contains nonnegative per-million
+`input`, `output`, `cache_read`, `cache_write`, plus a positive `context_limit`.
+Load with `shunt config --price-file prices.json`. Then a controlled run may use
+`--max-cost-usd 1`. Prices apply only within their context scope; estimates are
+API equivalents, not subscription charges. Output and reasoning are priced once.
 
-From an empty project, leave verification unset and create the initial code and
-real tests in direct chat. Then configure their actual command, for example
-`shunt config --verify-command 'npm test'` if the project has that test script.
-Both `run` forms require verification; direct chat's failed-check escalation also
-needs it. Running tests yourself does not configure `shunt_check`. Restart an
-already-open OpenCode session after changing configuration.
+Defaults are 600 active seconds total, 120 seconds per phase, 48 reserved model
+attempts and 8192 maximum output tokens per inference. Override with `shunt config`
+or per-run flags. Each outgoing model request reserves one attempt; retries need a new admission.
+Token/cost reservations use UTF-8 input size and maximum output, so they can be
+substantially higher than measured tokens/cost. `shunt usage` shows measured usage.
 
-`shunt run` starts a **new task**; it does not inspect the cost of an earlier chat.
+For reviewer-referenced checks, configure a trusted name beforehand:
+`shunt config --review-check 'numbers=python3 test_numbers.py'`.
+Model-suggested shell commands never become trusted evidence automatically.
 
-The controller allows one economical repair, then one expert repair, checking and
-reviewing again after each. It exits nonzero on incomplete work, malformed review,
-protected-file edits or timeouts. `--auto` respects explicit OpenCode denies; the
-configured test command runs directly as your user. Review the working diff before
-committing or restarting an interrupted task.
+For a model-free operation, run `shunt exact --action diff`. For sharing, use
+`shunt status --json`; private journals can contain task text and check output.
+Update with `shunt update`; preview removal with `shunt uninstall --check`.
 
-Use `shunt exact` for entirely model-free diff/search/count/list operations. Use
-`shunt roles` to inspect assignments and `shunt setup --dry-run` to preview changes.
-Reports live in `.opencode/shunt-runs/`; inspect them before sharing project data.
-
-See the [README](README.md) for role mappings, limits and accounting caveats, or
-[the Spanish tutorial](TUTORIAL.es.md) for a detailed walkthrough.
+The release source includes `examples/prices.openai-2026-12-13.json` for the two
+OpenAI models used in validation. Load that file with `shunt config --price-file`
+when using those exact model IDs. Review the dated rates before using them later.

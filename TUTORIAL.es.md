@@ -1,172 +1,81 @@
-# Empezar con Shunt 4.2
+# Shunt 4.3: instalación y primera tarea
 
-Shunt reparte el trabajo entre tres roles configurables. Puedes usar un modelo
-fuerte de OpenAI para planificar, Qwen local para implementar y un modelo económico
-de OpenAI para revisar. También puedes usar otros proveedores o repetir el mismo
-modelo en varios roles.
+1. Requisitos: Linux, OpenCode >=2.5.1,<3, Python 3.10+, Node 22.18+, npm, Git y
+   ripgrep. Conecta tus proveedores en OpenCode.
+2. Instala el paquete de la release:
+   `pipx install ./opencode_shunt-4.3.0-py3-none-any.whl`.
+   Alternativa: `npm install -g ./opencode-shunt-4.3.0.tgz`.
+3. Entra en tu proyecto y ejecuta `shunt setup`. Elige roles de forma manual o
+   asistida, perfil y comando real de pruebas. El asistente detecta modelos y
+   sugiere comandos existentes; no ejecuta inferencias ni demuestra su calidad.
+4. Comprueba `shunt doctor --models`, `shunt roles` y `shunt modes`. Que el catálogo
+   muestre un modelo no demuestra que su autenticación siga vigente.
+5. Si partes de cero, deja las pruebas sin configurar. Abre `opencode`, selecciona
+   el agente `shunt` y crea código y pruebas. Después configura su comando real:
+   `shunt config --verify-command 'npm test' --profile balanced`.
+6. Lanza una tarea: `shunt run --task 'Corrige el parser de importes' --auto`.
+   Añade `--plan --review` para exigir planificación y revisión independientes.
+7. Consulta sin nuevas llamadas: `shunt status`, `shunt explain`,
+   `shunt usage --last`. Para el último chat: `shunt usage --chat`.
 
-## 1. Instalar
+Los roles deciden quién trabaja; el perfil decide cuándo en la ejecución controlada:
 
-Necesitas OpenCode 2.5.1 (compatible >=2.5.1 y <3), Python 3.10+, Node 22.18+, npm,
-Git y ripgrep. Esta entrega se ha probado en Linux. Conecta tus proveedores en
-OpenCode y comprueba que aparecen en su selector de modelos.
+| Perfil | Recorrido |
+|---|---|
+| fast | Ejecutor y pruebas; plan/revisión solo si se solicitan; hasta una reparación barata |
+| balanced | Añade plan/revisión por petición o señales de riesgo; hasta dos reparaciones |
+| thorough | Siempre plan, ejecución, pruebas y revisión |
+| legacy | Conserva la revisión obligatoria de 4.2 |
 
-Con el archivo de esta entrega:
+El planificador y el reparador experto suelen compartir el modelo fuerte; ejecutor
+ y revisor pueden compartir el económico. Se pueden usar proveedores distintos,
+modelos locales o un único modelo con `shunt setup --manual --strong proveedor/modelo --single-model`.
+Las instalaciones existentes conservan legacy hasta que cambies el perfil.
+Las reglas de riesgo no detectan todos los riesgos; usa thorough cuando quieras
+revisión obligatoria. Ningún perfil garantiza por sí solo un porcentaje de ahorro.
 
-```sh
-pipx install ./opencode_shunt-4.2.1-py3-none-any.whl
-cd tu-proyecto
-shunt setup
-```
+En el chat empieza el ejecutor y las delegaciones dependen del modelo y la política.
+Solo `shunt run` garantiza el orden, la protección de pruebas existentes, los
+límites globales y la recuperación. `run` inicia trabajo nuevo: no sirve para
+consultar cuánto costó el chat anterior.
 
-Si prefieres npm, instala el tarball adjunto:
-`npm install -g ./opencode-shunt-4.2.1.tgz`. El lanzador también necesita Python.
-No hace falta publicar nada en PyPI, npm ni GitHub para compartir estos archivos.
+La contabilidad muestra tokens de entrada, salida, razonamiento y caché por modelo.
+La caché cuenta como tokens aunque tenga otro precio. Los datos ausentes son
+**desconocidos**, no cero. La cobertura puede ser completa, parcial o no disponible.
+Los workers nativos sin sesión de OpenCode tienen una limitación conocida y se
+marcan como parciales. El equivalente API no es la factura de una suscripción.
 
-## 2. Elegir quién ocupa cada rol
+Para cargar precios: `shunt config --price-file precios.json`. El formato exige
+`as_of`, `source` y `rates` por `proveedor/modelo`, con precios por millón `input`,
+`output`, `cache_read`, `cache_write` y límite `context_limit`. Consulta el tutorial
+inglés para los detalles. Después puedes usar `--max-cost-usd 1`.
 
-**Asignar tres roles no significa que los tres intervengan en cada petición.**
-Primero eliges los modelos; después eliges cómo trabajar con el comando que uses.
-El asistente prepara el chat directo, que empieza con el ejecutor.
+Los límites por defecto son 600 s totales activos, 120 s por fase, 48 intentos
+reservados y 8192 tokens máximos de salida. Se pueden configurar con `shunt config`
+y sobrescribir por ejecución. Las reservas de tokens/coste son conservadoras,
+admiten cada reintento por separado y pueden cortar antes del consumo medido. No son
+una factura. Usa `shunt usage` para el consumo observado.
 
-El asistente muestra dos opciones:
+Solo un fallo de comprobaciones configuradas autoriza reparación automática.
+Una afirmación del revisor sin evidencia verificable deja `review_pending`.
+Puedes registrar comprobaciones de confianza antes de trabajar:
+`shunt config --review-check 'numeros=python3 test_numbers.py'`.
+No se ejecutan comandos inventados por el revisor para justificar una reparación.
 
-- **Manual:** seleccionas planificador, ejecutor y revisor del catálogo del proyecto.
-- **Asistido:** eliges el modelo fuerte y una prioridad; Shunt propone el resto,
-  explica sus motivos y te deja cambiar cada asignación antes de guardar.
+Para parar: `shunt cancel`. Inspecciona el diff; después puedes usar
+`shunt resume --run last --verify-current --auto`. Se vuelve a comprobar el estado
+actual y se conserva el presupuesto consumido. No se repite a ciegas la implementación.
+Una configuración cambiada o un presupuesto agotado requiere una ejecución nueva.
+Los cambios en pruebas protegidas detienen la ejecución; los archivos se conservan,
+sin revertirlos automáticamente. Los comandos de pruebas se ejecutan como tu usuario;
+`--auto` respeta las prohibiciones explícitas de OpenCode.
 
-El modo equilibrado prefiere ejecución local y revisión económica del proveedor
-elegido. Ahorro permite buscar el revisor entre más proveedores. Velocidad evita
-preferir una máquina local cuya rapidez no se ha medido. Son reglas orientativas;
-no se evalúa la inteligencia de un modelo ni se promete una latencia concreta.
-Los modelos se quedan fijados hasta que vuelvas a configurarlos. Estas prioridades
-no activan por sí solas planificación ni revisión.
+Actualiza con `shunt update`. Previsualiza la retirada con `shunt uninstall --check`.
+Se conservan configuración, informes y cambios del usuario. Para compartir consumo,
+exporta `shunt status --json`; el diario privado puede contener requisitos y salidas
+de pruebas. `shunt exact --action diff` hace trabajo mecánico sin ninguna inferencia.
 
-El asistente también pide el comando real de pruebas de tu proyecto, por ejemplo
-`python3 -m unittest discover -s tests` o `npm test`. No inventa uno ni lo ejecuta
-al guardar. Instala el plugin y sus dependencias en `.opencode`; conserva tus
-credenciales y tu agente predeterminado de OpenCode.
-
-```sh
-shunt roles
-shunt modes
-shunt doctor --models
-```
-
-`doctor --models` verifica instalación, asignaciones y presencia en el catálogo.
-No gasta una llamada para comprobar tu autenticación. Si una ejecución dice que
-la sesión ha caducado, reconecta con `opencode auth login`.
-
-## 3. Elegir cómo trabajar
-
-Puedes cambiar de recorrido en cada tarea usando los mismos modelos configurados:
-
-| Forma | Quién interviene | Cómo empezar |
-|---|---|---|
-| **Chat directo** | Empieza el ejecutor; puede terminar sin planificador ni revisor | Abre `opencode` y selecciona `shunt` |
-| **Trabajo con revisión** | Ejecutor → pruebas → revisor si pasan; sin plan inicial | `shunt run --task "…" --auto` |
-| **Trabajo con planificación y revisión** | Planificador → ejecutor → pruebas → revisor si pasan | `shunt run --task "…" --plan --auto` |
-
-**Para que el modelo fuerte piense antes de implementar, utiliza la tercera forma.**
-Si usas Sol, Qwen y Luna respectivamente, ese recorrido será Sol → Qwen → pruebas
-locales → Luna. Se puede detener antes por un error o un presupuesto agotado.
-
-En el chat directo, pedir explícitamente planificación o revisión permite usar ese
-rol, pero no obliga a recorrer los tres. No hay un evaluador automático de dificultad
-que consulte siempre al modelo fuerte. Dos comprobaciones fallidas reales permiten
-una reparación fuerte. Por eso una tarea completada solo con Qwen es un resultado
-normal del chat directo.
-
-Consulta la explicación con los modelos y el estado de pruebas de **tu proyecto**:
-
-```sh
-shunt modes
-```
-
-### Si partes de una carpeta vacía
-
-1. Deja vacío el comando de pruebas durante `shunt setup` y empieza con el chat.
-2. Pide una primera versión con pruebas reales y su comando de ejecución.
-3. Cuando existan, configura ese comando. Por ejemplo, si el proyecto incluye un
-   script `npm test`:
-
-```sh
-shunt config --verify-command 'npm test'
-shunt modes
-```
-
-Sin un comando configurado, `shunt run` está bloqueado y el chat directo no puede
-escalar por fallos de `shunt_check`. Ejecutar `npm test` manualmente, o que el modelo
-diga que las pruebas pasan, no configura ese mecanismo. Reinicia OpenCode si ya
-estaba abierto para que el chat use la nueva configuración.
-
-Después puedes iniciar una mejora concreta con planificación y revisión:
-
-```sh
-shunt run --task 'Añade la validación descrita en el contrato y actualiza el README' --plan --auto
-```
-
-O, si ya tienes claro el cambio, iniciar directamente implementación y revisión:
-
-```sh
-shunt run --task 'Corrige la validación del importe y actualiza el README' --auto
-```
-
-Ambos flujos permiten una reparación del ejecutor y después una fuerte si persisten
-los fallos. Tras cada reparación se comprueba y revisa de nuevo. La revisión se
-realiza cuando pasan las pruebas: un resultado favorable del modelo no puede
-convertir unas pruebas fallidas en éxito.
-
-**`shunt run` ejecuta trabajo nuevo; no consulta el coste del chat anterior.**
-`shunt modes` y `shunt roles` solo informan y no consumen modelos.
-
-`--auto` permite las operaciones que OpenCode considera autoaprobables; las
-prohibiciones explícitas del anfitrión siguen vigentes. El comando de pruebas se
-ejecuta como tu usuario: usa proyectos cuyo código quieras ejecutar.
-
-Consulta el informe que imprime al terminar. Un resultado `passed` significa que
-pasaron el comando configurado y la revisión: no demuestra que no existan errores
-fuera de esa cobertura. Un fallo o presupuesto agotado produce salida distinta de
-cero y conserva los cambios para inspeccionarlos. No hace commits ni publica nada.
-
-## 4. Operaciones sin modelo
-
-```sh
-shunt exact --action diff
-shunt exact --action count --path src/app.py
-shunt exact --action search --pattern TODO --path src
-shunt exact --action list --path src
-```
-
-Aquí no se invoca ningún modelo. Pedir «busca esto» dentro de un chat sí consume la
-llamada del agente que interpreta tu petición, aunque la búsqueda sea determinista.
-
-## 5. Cambiar configuración y actualizar
-
-```sh
-shunt setup                         # volver a elegir roles
-shunt config --verify-command 'npm test'
-shunt update                        # actualizar runtime tras instalar nueva CLI
-npm --prefix .opencode install --ignore-scripts  # refrescar dependencias tras update
-shunt doctor --models
-```
-
-`shunt setup --dry-run` permite ver la propuesta sin escribir ni instalar.
-`shunt setup --skip-deps` sirve si tú gestionas las dependencias.
-`shunt config --help` expone las asignaciones avanzadas y políticas de proveedores.
-No amplíes una política para saltarte una restricción de tu organización.
-
-Los roles locales viven en `.opencode/shunt.local.json` y se ignoran en Git. La
-política compartida está en `.opencode/shunt.json`. Los informes van a
-`.opencode/shunt-runs/`; revisa su contenido antes de enviarlos a otra persona.
-
-El límite habitual del flujo es 10 minutos y cada fase tiene su propio límite.
-Puedes reducirlos con `--timeout` y `--phase-timeout`. Las pruebas/configuraciones
-existentes están protegidas por huellas; `--protect contrato.txt` añade otros
-archivos. No edites ese proyecto a la vez que el controlador trabaja. Tras una
-interrupción, revisa el diff antes de volver a ejecutar: será un trabajo nuevo.
-
-El coste total no se conoce automáticamente con todas las suscripciones o modelos
-locales. Shunt no presenta ese dato desconocido como cero ni garantiza un porcentaje
-de ahorro. Consulta el [funcionamiento](docs/COMO_FUNCIONA.es.md) y el
-[README](README.md) para conocer los límites exactos.
+El código fuente de la release incluye `examples/prices.openai-2026-12-13.json`
+para los dos modelos OpenAI usados en la validación. Cárgalo con
+`shunt config --price-file RUTA_AL_ARCHIVO` si usas esos mismos identificadores.
+Revisa la fecha y las tarifas antes de reutilizarlas en el futuro.

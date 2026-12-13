@@ -10,6 +10,8 @@ import { executions, loadLimits, withExecution } from "../../lib/limits.ts"
 import { assertProvider, classify, DIRECT_PROMPT, decide, loadRouting, modelRef, ORCHESTRATOR_PROMPT, ROLES, ROLE_PROMPTS, type Role } from "../../lib/routing.ts"
 import { createVolumeHooks } from "../../lib/volume.ts"
 import { exact, type ExactInput } from "../../lib/exact.ts"
+import { reserveControllerBudget, admitControllerRequest, phaseTimeout } from "../../lib/controller-budget.ts"
+import { workflowDecision } from "../../lib/policy.ts"
 import { DATA_DIR } from "../../lib/state.ts"
 import bulkRead from "../../operations/bulk-read.ts"
 import delegateWrite from "../../operations/delegate-write.ts"
@@ -32,6 +34,10 @@ export default Plugin.define({
     const root = ctx.location.directory
     const config = await loadConfig(root)
     const routing = loadRouting(config.routing)
+    routing.maxSubagentMs = phaseTimeout(routing.maxSubagentMs)
+    if (process.env.SHUNT_BUDGET_URL) routing.maxProviderRetries = 1
+    const workflowProfile = config.workflow?.profile ?? "legacy"
+    workflowDecision("", workflowProfile)
     const limits = loadLimits(config.limits)
     const volumes = new Map<string, Awaited<ReturnType<typeof createVolumeHooks>>>()
     const repairDispatched = new Set<string>()
@@ -67,7 +73,14 @@ export default Plugin.define({
       }
     })
     await ctx.session.hook("experimental.ws.handshake", async event => policy(event.sessionID, event.model.providerID))
-    await ctx.session.hook("experimental.ws.send", async event => policy(event.sessionID, event.model.providerID))
+    await ctx.session.hook("experimental.ws.send", async event => {
+      await policy(event.sessionID, event.model.providerID)
+      await admitControllerRequest(event)
+    })
+    await ctx.session.hook("http.request", async event => {
+      await policy(event.sessionID, event.model.providerID)
+      await admitControllerRequest(event)
+    })
     if (config.allowedProviders) {
       await ctx.model.transform(editor => {
         for (const model of editor.list()) if (!config.allowedProviders!.includes(model.providerID)) editor.remove(model.providerID, model.id)
@@ -82,7 +95,7 @@ export default Plugin.define({
           agent.mode = "primary"
           agent.description = routing.strategy === "direct" ? "Executes with an economical model; uses experts only for explicit reasoning tasks or failing checks." : "Plans and coordinates configured workers."
           agent.model = modelRef(primary) as typeof agent.model
-          agent.system = routing.strategy === "direct" ? DIRECT_PROMPT : ORCHESTRATOR_PROMPT
+          agent.system = routing.strategy === "direct" ? DIRECT_PROMPT + `\nWorkflow profile: ${workflowProfile}. CLI-only monetary/time reservations are not active in ordinary chat. Use shunt run for controlled execution.` : ORCHESTRATOR_PROMPT
           agent.steps = routing.primarySteps
           // This new opt-in agent can launch only Shunt roles. Existing agents are untouched.
           agent.permissions = [{ action: "execute", resource: "*", effect: "deny" }, { action: "subagent", resource: "*", effect: "deny" }, ...[...ROLES.map(r => `shunt-${r}`), "shunt-auto"].map(resource => ({ action: "subagent", resource, effect: "allow" as const }))]
@@ -128,13 +141,22 @@ export default Plugin.define({
     await ctx.session.hook("prompt", event => {
       counts.set(event.sessionID, 0)
       requests.set(event.sessionID, event.prompt?.text ?? "")
+      if (workflowProfile !== "legacy") void record({ event: "workflow-policy", sessionID: event.sessionID, directory: root, ...workflowDecision(event.prompt?.text ?? "", workflowProfile), capability: "chat permissions and delegation gates; guaranteed workflow via shunt run" })
       checks.delete(event.sessionID)
       repairDispatched.delete(event.sessionID)
     })
     await ctx.session.hook("retry", event => {
       if (managed(event.agent) && event.attempt > routing.maxProviderRetries + 1) event.decision = { retry: false }
     })
+    await ctx.session.hook("generate", event => reserveControllerBudget(event, "generate"))
+    await ctx.session.hook("compaction", event => reserveControllerBudget(event, "compaction"))
+    await ctx.session.hook("title", event => reserveControllerBudget(event, "title"))
     await ctx.session.hook("context", async event => {
+      await reserveControllerBudget(event)
+      if (event.agent === "shunt" && workflowProfile !== "legacy" && event.system) {
+        const decision = workflowDecision(requests.get(event.sessionID) ?? "", workflowProfile)
+        event.system.push({ type: "text", text: `Effective workflow policy: ${JSON.stringify(decision)}. Planning and review delegation are allowed according to this policy; each delegation still uses the per-turn quota. Review claims alone never authorize repair. Use shunt run for guaranteed sequencing and protected acceptance checks.` })
+      }
       for (const name of Object.keys(event.tools)) if (!permittedTool(event.agent, name)) delete event.tools[name]
       const directory = await sessionRoot(event.sessionID)
       const hooks = await volumeFor(directory)
@@ -179,6 +201,7 @@ export default Plugin.define({
       }
       const check = checks.get(event.sessionID)
       if (event.agent === "shunt" && routing.strategy === "direct" && check?.failed && check.failures >= 2 && !repairDispatched.has(event.sessionID) && ["edit", "write", "patch", "shell", "shunt_check"].includes(event.tool)) {
+        if (!workflowDecision("", workflowProfile).expert) throw new Error("SHUNT: this profile has exhausted local repair; stop and report the failing checks.")
         throw new Error("SHUNT: two checks failed. Call subagent shunt-repair once with the failures and relevant files, then wait for its result. Do not keep repairing locally.")
       }
       if (event.tool === "subagent" && routing.mode !== "off" && typeof input.agent === "string" && input.agent.startsWith("shunt-")) {
@@ -204,11 +227,13 @@ export default Plugin.define({
         if (!ref) throw new Error(`SHUNT: no model configured for ${target}`)
         assertProvider(current.allowedProviders, modelRef(ref).providerID)
         if (event.agent === "shunt" && routing.strategy === "direct") {
-          const kind = classify(requests.get(event.sessionID) ?? "")
+          const request = requests.get(event.sessionID) ?? ""
+          const decision = workflowDecision(request, workflowProfile)
+          if (workflowProfile === "legacy") { decision.plan = classify(request) === "plan"; decision.review = classify(request) === "review" }
           const check = checks.get(event.sessionID)
           if (role === "repair") {
-            if (!check?.failed || check.failures < 2) throw new Error("SHUNT: expert repair requires two actual failed shunt_check runs, including one local repair attempt. Run the configured checks; never manufacture a failure.")
-          } else if (!(["plan", "review"].includes(role) && role === kind)) {
+            if (!decision.expert || !check?.failed || check.failures < 2) throw new Error("SHUNT: expert repair requires two actual failed shunt_check runs, including one local repair attempt. Run the configured checks; never manufacture a failure.")
+          } else if (!((role === "plan" && decision.plan) || (role === "review" && decision.review))) {
             throw new Error("SHUNT direct mode: do this task yourself. Expert planning/review requires an explicit user request; expert repair requires failed checks.")
           }
         }

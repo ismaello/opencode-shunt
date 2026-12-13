@@ -1,3 +1,5 @@
+> Historical document: describes an earlier release. For 4.3 behavior, use the current README and tutorials.
+
 > Historical version 3 documentation. For OpenCode 2 and Shunt 4 setup, limits and measurement caveats, see the current README.
 
 # Próximas mejoras

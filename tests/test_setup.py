@@ -40,7 +40,7 @@ def test_noninteractive_has_no_surprise_selection(tmp_path,candidates):
 
 def test_cancel_wizard_before_install(tmp_path,candidates,monkeypatch):
     monkeypatch.setattr('sys.stdin.isatty',lambda:True)
-    responses=iter(['n'])
+    responses=iter(['balanced','n'])
     monkeypatch.setattr('builtins.input',lambda _:next(responses))
     assert setup.run(tmp_path,method='manual',strong='paid/strong',executor='local/fast',reviewer='paid/mini',verify_command='python test.py')==0
     assert not (tmp_path/'.opencode').exists()
@@ -58,3 +58,18 @@ def test_model_picker_filters_large_catalog_without_guessing(monkeypatch, capsys
     monkeypatch.setattr('builtins.input',lambda _:next(answers))
     assert setup.choose('Model',options)=='provider/model-37'
     assert '40 opciones' in capsys.readouterr().out
+
+
+def test_fresh_setup_defaults_balanced_and_update_preserves_legacy(tmp_path,candidates):
+    assert setup.run(tmp_path,method='manual',strong='paid/strong',single_model=True,assume_yes=True,skip_deps=True)==0
+    assert setup.assignments(tmp_path)[0]['workflow']['profile']=='balanced'
+    shared=tmp_path/'.opencode/shunt.json';data=json.loads(shared.read_text());data.pop('workflow');shared.write_text(json.dumps(data))
+    assert setup.run(tmp_path,method='manual',strong='paid/strong',single_model=True,assume_yes=True,skip_deps=True)==0
+    assert 'workflow' not in setup.assignments(tmp_path)[0]
+
+
+def test_detected_commands_are_only_suggestions(tmp_path):
+    (tmp_path/'package.json').write_text('{"scripts":{"test":"node --test"}}')
+    assert setup.detected_checks(tmp_path)==['npm test']
+    (tmp_path/'package.json').write_text('{"scripts":{"test":"echo no test specified; exit 1"}}')
+    assert setup.detected_checks(tmp_path)==[]

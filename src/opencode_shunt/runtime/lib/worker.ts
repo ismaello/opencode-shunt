@@ -54,6 +54,7 @@ export type WorkerProfile = {
 }
 
 export type ShuntConfig = {
+  workflow?: { profile?: string; [key: string]: unknown }
   profile: string
   routing?: Partial<Routing>
   limits?: Partial<Limits>
@@ -148,6 +149,7 @@ export async function loadConfig(worktree: string): Promise<ShuntConfig> {
       : local.allowedProviders,
     routing: { ...shared.routing, ...local.routing, models: { ...shared.routing?.models, ...local.routing?.models } },
     limits: { ...shared.limits, ...local.limits },
+    workflow: { ...shared.workflow, ...local.workflow },
     volume: { ...shared.volume, ...local.volume },
   }
   // Env overrides exist for benchmarking one profile against another.

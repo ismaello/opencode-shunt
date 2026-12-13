@@ -51,6 +51,8 @@ GITIGNORE_ENTRIES = [
     paths.LOCAL_CONFIG,
     paths.MANIFEST_NAME,
     "shunt-runs/",
+    "*.bak",
+    "shunt-uninstalled-backup/",
 ]
 
 

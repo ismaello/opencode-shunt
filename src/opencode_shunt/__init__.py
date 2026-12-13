@@ -3,4 +3,4 @@
 The version is the single source of truth for Python, npm and runtime manifests.
 """
 
-__version__ = "4.2.1"
+__version__ = "4.3.0"

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "legacy": {"planning": "explicit", "review": "always", "repairs": 2, "expert": true},
+    "fast": {"planning": "explicit", "review": "explicit", "repairs": 1, "expert": false},
+    "balanced": {"planning": "risk", "review": "risk", "repairs": 2, "expert": true},
+    "thorough": {"planning": "always", "review": "always", "repairs": 2, "expert": true}
+  },
+  "planning_terms": ["plan", "planning", "planifica", "planificar", "planificacion", "architecture", "arquitectura", "redesign", "redisenar", "migration", "migracion"],
+  "review_terms": ["review", "revisa", "revisar", "revision", "audit", "audita", "auditar", "auditoria"],
+  "negated_intent": "\\b(?:do\\s+not|don['’]?t|no|sin|without|skip|avoid)\\s+(?:(?:a|an|any|the|un|una|el|la)\\s+)?(?:plan(?:ning|ifica(?:r|cion)?)?|review|revis(?:a|ar|es|ion)|audit(?:a|ar|oria)?)(?:\\s+(?:or|and|ni|y)\\s+(?:plan(?:ning|ifica(?:r|cion)?)?|review|revis(?:a|ar|es|ion)|audit(?:a|ar|oria)?))*\\b",
+  "risk_terms": ["security", "seguridad", "authentication", "autenticacion", "migration", "migracion", "permissions", "permisos", "encryption", "cifrado"],
+  "sensitive_components": ["auth", "authentication", "security", "migrations", "permissions", "crypto"]
+}

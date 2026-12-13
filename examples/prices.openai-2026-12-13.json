@@ -1,0 +1,20 @@
+{
+  "as_of": "2026-12-13",
+  "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol ; https://developers.openai.com/api/docs/models/gpt-6-luna",
+  "rates": {
+    "openai/gpt-6.2-sol": {
+      "input": 2,
+      "output": 10,
+      "cache_read": 0.1,
+      "cache_write": 2.5,
+      "context_limit": 272000
+    },
+    "openai/gpt-6-luna": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache_read": 0.01,
+      "cache_write": 0.125,
+      "context_limit": 272000
+    }
+  }
+}

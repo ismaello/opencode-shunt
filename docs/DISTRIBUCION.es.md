@@ -1,4 +1,4 @@
-# Compartir Shunt 4.2 con amigos
+# Compartir Shunt 4.3
 
 La entrega local incluye el wheel de Python, el tarball de npm, el código fuente,
 las sumas SHA-256 y un informe de validación. No contiene credenciales, tu configuración
@@ -8,13 +8,13 @@ Envía el paquete de distribución y enlaza [TUTORIAL.es.md](../TUTORIAL.es.md).
 Cada persona conecta sus propios proveedores en OpenCode y ejecuta:
 
 ```sh
-pipx install ./opencode_shunt-4.2.1-py3-none-any.whl
+pipx install ./opencode_shunt-4.3.0-py3-none-any.whl
 cd su-proyecto
 shunt setup
 shunt doctor --models
 ```
 
-Alternativa: `npm install -g ./opencode-shunt-4.2.1.tgz`. Sigue necesitando Python
+Alternativa: `npm install -g ./opencode-shunt-4.3.0.tgz`. Sigue necesitando Python
 3.10+. El wheel no requiere descargar bibliotecas Python; el setup instala el SDK
 de OpenCode mediante npm. Para entornos sin red, prepara las dependencias y usa
 `shunt setup --skip-deps`.
@@ -56,8 +56,8 @@ configuraciones; los archivos modificados se conservan y la actualización devue
 un error claro. `--force` guarda copias `.bak` si decides reemplazarlos.
 
 Para desactivar los agentes, usa `shunt config --mode off` y reinicia OpenCode.
-Para quitar el plugin completo, elimina únicamente la entrada `./plugins/shunt` del
-array `plugins` en `.opencode/opencode.json` (o JSONC), conservando el resto. Si
+Para quitar el plugin completo, usa `shunt uninstall` (vista previa con `--check`).
+OpenCode también descubre directorios de plugins; borrar solo la entrada no basta. Si
 habías configurado `--allow-provider`, revisa también esas reglas `provider.use`:
 son políticas explícitas del proyecto y no desaparecen al desactivar un plugin.
 `pipx uninstall opencode-shunt` elimina la CLI, no las instalaciones por proyecto.

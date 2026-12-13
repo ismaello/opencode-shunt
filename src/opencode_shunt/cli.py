@@ -14,16 +14,14 @@ import sys
 
 from . import paths
 
-EPILOG = """First use: shunt setup (manual/assisted selects models, not the work sequence).
-Choose how to work:
-  OpenCode + shunt agent             economical chat; other roles are conditional
-  shunt run --task "..." --auto      implementation + tests + review
-  shunt run --task "..." --plan --auto  planning + implementation + tests + review
-Both run forms require a configured test command and start NEW model work.
-Read the project-specific explanation: shunt modes (no model calls).
-Inspect assignments: shunt roles | Check installation: shunt doctor
-Mechanical work: shunt exact --action diff
-Historical stats/costs do not include all OpenCode 2 usage.
+EPILOG = """First use: shunt setup --assisted --strong provider/model#variant
+Choose roles with setup; choose work with --profile fast|balanced|thorough.
+  shunt run --task "..." --auto   new work with configured acceptance checks
+  shunt usage --last             measured usage of the last controlled run
+  shunt usage --chat             latest OpenCode session; no new model work
+  shunt status | shunt explain   phases, evidence and routing decisions
+  shunt exact --action diff      no inference
+Existing projects retain legacy policy until explicitly changed.
 """
 
 
@@ -65,12 +63,20 @@ def build_parser() -> argparse.ArgumentParser:
     config.add_argument("--max-call-seconds", type=int)
     config.add_argument("--max-tool-seconds", type=int)
     config.add_argument("--max-worker-calls", type=int)
+    config.add_argument("--profile", choices=("legacy","fast","balanced","thorough"))
+    config.add_argument("--price-file", help="dated API-equivalent price JSON; never credentials")
+    config.add_argument("--review-check", action="append", help="trusted NAME=command for reviewer findings")
+    for flag in ("max-calls","max-tokens","max-output-tokens","timeout","phase-timeout"):
+        config.add_argument("--"+flag,type=int)
+    config.add_argument("--max-cost-usd",type=float)
 
     setup = add("setup", "Install and configure three roles manually or with recommendations; no model calls.")
-    setup.epilog = "Manual/assisted selects WHO works. Setup prepares direct chat, which starts with the executor. For obligatory planning and review use shunt run --plan. Details: shunt modes"
+    setup.epilog = "Manual/assisted selects WHO works. Setup prepares direct chat, which starts with the executor. For obligatory planning and review use shunt run --plan --review. Details: shunt modes"
     method = setup.add_mutually_exclusive_group()
     method.add_argument("--manual", action="store_const", const="manual", dest="method")
     method.add_argument("--assisted", action="store_const", const="assisted", dest="method")
+    setup.add_argument("--profile", choices=("legacy","fast","balanced","thorough"))
+    setup.add_argument("--single-model", action="store_true", help="explicitly use --strong for every role")
     setup.add_argument("--strong", help="planner and expert repair model")
     setup.add_argument("--executor")
     setup.add_argument("--reviewer")
@@ -85,12 +91,34 @@ def build_parser() -> argparse.ArgumentParser:
     models.add_argument("--json", action="store_true", dest="json_output")
     task = add("run", "Execute with bounded implementation, checks, review and expert repair. Makes model calls.")
     task.add_argument("--task", required=True, help="concrete implementation or repair objective")
-    task.add_argument("--plan", action="store_true", help="start with the strong planner; otherwise implementation starts directly")
-    task.epilog = "run starts NEW work; it does not inspect an earlier chat or its cost. Tests must be configured; review follows passing tests. See: shunt modes"
+    task.add_argument("--plan", action="store_true", help="require the strong planner; profile/risk may also request planning")
+    task.epilog = "run starts NEW work; it does not inspect an earlier chat or its cost. Tests must be configured; review depends on profile and task. See: shunt modes"
     task.add_argument("--auto", action="store_true", help="enable OpenCode auto-approvable operations; explicit denies still apply")
-    task.add_argument("--timeout", type=int, default=600, help="total deadline in seconds")
-    task.add_argument("--phase-timeout", type=int, default=120)
+    task.add_argument("--timeout", type=int, help="total deadline in seconds")
+    task.add_argument("--phase-timeout", type=int)
+    task.add_argument("--review",action="store_true")
+    task.add_argument("--profile",choices=("legacy","fast","balanced","thorough"))
+    task.add_argument("--max-calls",type=int)
+    task.add_argument("--max-tokens",type=int)
+    task.add_argument("--max-cost-usd",type=float)
     task.add_argument("--protect", action="append", default=[], help="additional file/directory to preserve; existing tests/config are protected automatically")
+
+    for name in ("status","usage","explain"):
+        consult = add(name,"Inspect existing execution and native usage; no inference.")
+        consult.add_argument("--json",action="store_true",dest="json_output")
+        scope=consult.add_mutually_exclusive_group()
+        scope.add_argument("--run",dest="run_id")
+        scope.add_argument("--last",action="store_true")
+        if name=="usage":
+            scope.add_argument("--chat",action="store_true")
+            scope.add_argument("--all",action="store_true",dest="all_sessions")
+    add("cancel","Stop the active controller and preserve working files.")
+    resume=add("resume","Recheck a stopped run without repeating completed implementation.")
+    resume.add_argument("--run",default="last",dest="run_id")
+    resume.add_argument("--verify-current",action="store_true")
+    resume.add_argument("--auto",action="store_true")
+    uninstall=add("uninstall","Remove unchanged Shunt runtime; preserve configuration and project files.")
+    uninstall.add_argument("--check",action="store_true")
 
     exact = add("exact", "Run diff/search/count/list directly, with no model or API usage.")
     exact.add_argument("--action", choices=("diff", "search", "count", "list"), required=True)
@@ -159,7 +187,8 @@ def main(argv: list[str] | None = None) -> int:
         from .setup import run
         return run(repo, method=args.method, strong=args.strong, executor=args.executor,
             reviewer=args.reviewer, preference=args.preference, verify_command=args.verify_command,
-            dry_run=args.dry_run, assume_yes=args.yes, skip_deps=args.skip_deps)
+            dry_run=args.dry_run, assume_yes=args.yes, skip_deps=args.skip_deps,
+            profile=args.profile, single_model=args.single_model)
     if args.command == "roles":
         from .setup import show
         return show(repo)
@@ -172,13 +201,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         from .workflow import run
         return run(repo, task=args.task, plan=args.plan, auto=args.auto, timeout=args.timeout,
-                   phase_timeout=args.phase_timeout, protect=args.protect)
+                   phase_timeout=args.phase_timeout, protect=args.protect,review=args.review,
+                   profile=args.profile,max_calls=args.max_calls,max_tokens=args.max_tokens,max_cost_usd=args.max_cost_usd)
+    if args.command in ("status","usage","explain"):
+        from .records import consult
+        return consult(repo,args.command,run_id=args.run_id,json_output=args.json_output,
+            chat=getattr(args,"chat",False),all_sessions=getattr(args,"all_sessions",False))
+    if args.command=="cancel":
+        from .records import cancel
+        return cancel(repo)
+    if args.command=="resume":
+        from .controller import run
+        return run(repo,resume=args.run_id,verify_current=args.verify_current,auto=args.auto)
+    if args.command=="uninstall":
+        from .uninstall import run
+        return run(repo,check=args.check)
     if args.command == "config":
-        if sys.stdin.isatty() and not any(getattr(args, k) for k in ("orchestrator", "light", "writer", "planner", "reviewer", "executor", "repairer", "strategy", "verify_command", "mode", "allowed_providers", "local_providers", "context_tokens", "max_call_seconds", "max_tool_seconds", "max_worker_calls", "yes", "dry_run")):
+        if sys.stdin.isatty() and not any(getattr(args, k) for k in ("orchestrator", "light", "writer", "planner", "reviewer", "executor", "repairer", "strategy", "verify_command", "mode", "allowed_providers", "local_providers", "context_tokens", "max_call_seconds", "max_tool_seconds", "max_worker_calls", "yes", "dry_run", "profile", "price_file", "review_check", "max_calls", "max_tokens", "max_cost_usd", "max_output_tokens", "timeout", "phase_timeout")):
             from .setup import run as setup_run
             return setup_run(repo)
         from .native_config import run
-        keys = ("orchestrator", "light", "writer", "planner", "reviewer", "executor", "repairer", "strategy", "verify_command", "mode", "local_providers", "allowed_providers", "context_tokens", "max_call_seconds", "max_tool_seconds", "max_worker_calls")
+        keys = ("orchestrator", "light", "writer", "planner", "reviewer", "executor", "repairer", "strategy", "verify_command", "mode", "local_providers", "allowed_providers", "context_tokens", "max_call_seconds", "max_tool_seconds", "max_worker_calls", "profile", "price_file", "review_check", "max_calls", "max_tokens", "max_cost_usd", "max_output_tokens", "timeout", "phase_timeout")
         return run(repo, assume_yes=args.yes, dry_run=args.dry_run, **{key: getattr(args, key) for key in keys})
 
     if args.command == "exact":
